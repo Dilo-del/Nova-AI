@@ -1,0 +1,6 @@
+{
+  "name": "NOVA AI",
+  "description": "Your AI Companion — dark futuristic holographic desktop companion powered by Gemini AI.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
