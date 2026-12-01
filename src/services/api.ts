@@ -1,9 +1,21 @@
-import type { CharacterConfig, ChatMessage, MemoryItem } from '../types';
+import type {
+  CharacterConfig,
+  ChatMessage,
+  LearningProfile,
+  MemoryItem,
+  SkillItem,
+} from '../types';
 
 export interface ServerHealthResponse {
   ok: boolean;
   configured: boolean;
   model: string;
+}
+
+export interface LearningContextPayload {
+  communicationStyle?: string;
+  adaptationRules?: string[];
+  topTopics?: string[];
 }
 
 export interface ChatApiRequest {
@@ -19,6 +31,22 @@ export interface ChatApiRequest {
   activeSkills: string[];
   userName: string;
   conciseForVoice?: boolean;
+  learningContext?: LearningContextPayload;
+}
+
+function buildLearningContext(
+  learning?: LearningProfile,
+): LearningContextPayload | undefined {
+  if (!learning) return undefined;
+  const topTopics = Object.entries(learning.topicCounts || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([topic]) => topic);
+  return {
+    communicationStyle: learning.communicationStyle,
+    adaptationRules: learning.adaptationRules.slice(0, 8),
+    topTopics,
+  };
 }
 
 export async function checkServerHealth(): Promise<ServerHealthResponse> {
@@ -46,7 +74,98 @@ export async function transcribeAudio(
   return (data.transcript || '').trim();
 }
 
-export async function sendChatMessage(params: {
+export async function synthesizeSpeech(
+  text: string,
+  voiceName: string,
+  style?: string,
+): Promise<{ audioBase64: string; mimeType: string }> {
+  const res = await fetch('/api/speak', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, voiceName, style }),
+  });
+
+  const data = (await res.json()) as {
+    audioBase64?: string;
+    mimeType?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.audioBase64) {
+    throw new Error(data.error || `Speech synthesis error (${res.status})`);
+  }
+  return {
+    audioBase64: data.audioBase64,
+    mimeType: data.mimeType || 'audio/wav',
+  };
+}
+
+export async function streamSpeech(params: {
+  text: string;
+  voiceName: string;
+  style?: string;
+  signal?: AbortSignal;
+  onPcmChunk: (pcmBase64: string) => void;
+}): Promise<void> {
+  const res = await fetch('/api/speak/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: params.text,
+      voiceName: params.voiceName,
+      style: params.style,
+    }),
+    signal: params.signal,
+  });
+
+  if (!res.ok || !res.body) {
+    throw new Error(`Speech stream error (${res.status})`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let receivedAudio = false;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop() || '';
+
+    for (const block of blocks) {
+      const dataLine = block
+        .split('\n')
+        .find((l) => l.startsWith('data: '));
+      if (!dataLine) continue;
+      try {
+        const parsed = JSON.parse(dataLine.slice(6)) as {
+          pcmBase64?: string;
+          done?: boolean;
+          error?: string;
+        };
+        if (parsed.error) {
+          throw new Error(parsed.error);
+        }
+        if (parsed.pcmBase64) {
+          receivedAudio = true;
+          params.onPcmChunk(parsed.pcmBase64);
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
+          throw e;
+        }
+      }
+    }
+  }
+
+  if (!receivedAudio) {
+    throw new Error('No audio chunks received.');
+  }
+}
+
+export async function streamChatMessage(params: {
   message: string;
   model?: string;
   history: ChatMessage[];
@@ -55,15 +174,17 @@ export async function sendChatMessage(params: {
   activeSkills: string[];
   userName: string;
   conciseForVoice?: boolean;
+  learningProfile?: LearningProfile;
+  onChunk: (partialFullText: string) => void;
 }): Promise<string> {
   const payload: ChatApiRequest = {
     message: params.message,
     model: params.model,
     history: params.history
       .filter((m) => !m.error)
-      .slice(-16)
+      .slice(-6)
       .map((m) => ({ role: m.role, text: m.text })),
-    memories: params.memories.map((m) => ({
+    memories: params.memories.slice(0, 6).map((m) => ({
       title: m.title,
       content: m.content,
       category: m.category,
@@ -76,20 +197,277 @@ export async function sendChatMessage(params: {
     activeSkills: params.activeSkills,
     userName: params.userName,
     conciseForVoice: params.conciseForVoice,
+    learningContext: buildLearningContext(params.learningProfile),
   };
 
-  const res = await fetch('/api/chat', {
+  const res = await fetch('/api/chat/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
 
-  const data = (await res.json()) as { reply?: string; error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || `Server error (${res.status})`);
+  if (!res.ok || !res.body) {
+    let errText = `Server error (${res.status})`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) errText = data.error;
+    } catch {
+      // Ignore
+    }
+    throw new Error(errText);
   }
-  if (!data.reply) {
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let accumulated = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const lines = buffer.split('\n\n');
+    buffer = lines.pop() || '';
+
+    for (const block of lines) {
+      const dataLine = block
+        .split('\n')
+        .find((l) => l.startsWith('data: '));
+      if (!dataLine) continue;
+      const jsonStr = dataLine.slice(6);
+      try {
+        const parsed = JSON.parse(jsonStr) as {
+          chunk?: string;
+          done?: boolean;
+          text?: string;
+          error?: string;
+        };
+        if (parsed.error) {
+          throw new Error(parsed.error);
+        }
+        if (parsed.chunk) {
+          accumulated += parsed.chunk;
+          params.onChunk(accumulated);
+        }
+        if (parsed.done && parsed.text) {
+          accumulated = parsed.text;
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
+          throw e;
+        }
+      }
+    }
+  }
+
+  if (!accumulated.trim()) {
     throw new Error('No reply received from NOVA AI.');
   }
-  return data.reply;
+  return accumulated.trim();
+}
+
+export async function streamVoiceChat(params: {
+  audioBase64: string;
+  mimeType: string;
+  model?: string;
+  history: ChatMessage[];
+  memories: MemoryItem[];
+  character: CharacterConfig;
+  activeSkills: string[];
+  userName: string;
+  learningProfile?: LearningProfile;
+  onTranscript: (transcript: string) => void;
+  onChunk: (partialReply: string) => void;
+}): Promise<{ transcript: string; reply: string; silent: boolean }> {
+  const res = await fetch('/api/voice-chat/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      audioBase64: params.audioBase64,
+      mimeType: params.mimeType,
+      model: params.model,
+      history: params.history
+        .filter((m) => !m.error)
+        .slice(-6)
+        .map((m) => ({ role: m.role, text: m.text })),
+      memories: params.memories.slice(0, 6).map((m) => ({
+        title: m.title,
+        content: m.content,
+        category: m.category,
+      })),
+      character: {
+        name: params.character.name,
+        personality: params.character.personality,
+        voiceStyle: params.character.voiceStyle,
+      },
+      activeSkills: params.activeSkills,
+      userName: params.userName,
+      conciseForVoice: true,
+      learningContext: buildLearningContext(params.learningProfile),
+    }),
+  });
+
+  if (!res.ok || !res.body) {
+    let errText = `Server error (${res.status})`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) errText = data.error;
+    } catch {
+      // Ignore
+    }
+    throw new Error(errText);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let sseBuffer = '';
+  let fullRaw = '';
+  let transcriptSent = false;
+  let extractedTranscript = '';
+  let isSilent = false;
+
+  const parseAndEmit = (raw: string) => {
+    const trimmed = raw.trimStart();
+    if (trimmed.toUpperCase().startsWith('SILENT')) {
+      isSilent = true;
+      return;
+    }
+    const novaIdx = raw.search(/\n\s*NOVA:\s*/i);
+    if (novaIdx >= 0) {
+      if (!transcriptSent) {
+        const userPart = raw
+          .slice(0, novaIdx)
+          .replace(/^USER:\s*/i, '')
+          .trim();
+        extractedTranscript = userPart || 'Voice message';
+        transcriptSent = true;
+        params.onTranscript(extractedTranscript);
+      }
+      const afterNova = raw
+        .slice(novaIdx)
+        .replace(/^\s*NOVA:\s*/i, '')
+        .trimStart();
+      if (afterNova) {
+        params.onChunk(afterNova);
+      }
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    sseBuffer += decoder.decode(value, { stream: true });
+
+    const blocks = sseBuffer.split('\n\n');
+    sseBuffer = blocks.pop() || '';
+
+    for (const block of blocks) {
+      const dataLine = block
+        .split('\n')
+        .find((l) => l.startsWith('data: '));
+      if (!dataLine) continue;
+      try {
+        const parsed = JSON.parse(dataLine.slice(6)) as {
+          chunk?: string;
+          done?: boolean;
+          text?: string;
+          error?: string;
+        };
+        if (parsed.error) {
+          throw new Error(parsed.error);
+        }
+        if (parsed.chunk) {
+          fullRaw += parsed.chunk;
+          parseAndEmit(fullRaw);
+        }
+        if (parsed.done && parsed.text) {
+          fullRaw = parsed.text;
+          parseAndEmit(fullRaw);
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
+          throw e;
+        }
+      }
+    }
+  }
+
+  if (isSilent || fullRaw.trim().toUpperCase() === 'SILENT') {
+    return { transcript: '', reply: '', silent: true };
+  }
+
+  const novaMatch = fullRaw.match(/\n\s*NOVA:\s*([\s\S]*)$/i);
+  if (novaMatch) {
+    const reply = novaMatch[1].trim();
+    if (!transcriptSent) {
+      extractedTranscript =
+        fullRaw
+          .slice(0, novaMatch.index)
+          .replace(/^USER:\s*/i, '')
+          .trim() || 'Voice message';
+      params.onTranscript(extractedTranscript);
+    }
+    return { transcript: extractedTranscript, reply, silent: false };
+  }
+
+  // Fallback if model omitted labels
+  const cleanFallback = fullRaw.replace(/^(USER|NOVA):\s*/i, '').trim();
+  if (!cleanFallback) {
+    throw new Error('No reply received from NOVA AI.');
+  }
+  if (!transcriptSent) {
+    extractedTranscript = 'Voice message';
+    params.onTranscript(extractedTranscript);
+  }
+  params.onChunk(cleanFallback);
+  return { transcript: extractedTranscript, reply: cleanFallback, silent: false };
+}
+
+export interface SelfLearnResponse {
+  topic: string;
+  summary: string;
+  updatedStyle?: string;
+  shouldSaveMemory: boolean;
+  memoryTitle?: string;
+  memoryContent?: string;
+  memoryCategory?: MemoryItem['category'];
+  shouldAddRule: boolean;
+  newRule?: string;
+  shouldBuildSkill: boolean;
+  skillName?: string;
+  skillDescription?: string;
+  skillCategory?: SkillItem['category'];
+  skillQuickPrompt?: string;
+}
+
+export async function runSelfLearningStep(params: {
+  userMessage: string;
+  assistantReply: string;
+  existingMemories: MemoryItem[];
+  existingSkills: SkillItem[];
+  existingRules: string[];
+  userName: string;
+}): Promise<SelfLearnResponse> {
+  const res = await fetch('/api/learn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      userMessage: params.userMessage,
+      assistantReply: params.assistantReply,
+      existingMemories: params.existingMemories.slice(0, 12).map((m) => ({
+        title: m.title,
+        content: m.content,
+        category: m.category,
+      })),
+      existingSkills: params.existingSkills.map((s) => s.name),
+      existingRules: params.existingRules.slice(0, 8),
+      userName: params.userName,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Learning step skipped (${res.status})`);
+  }
+  return (await res.json()) as SelfLearnResponse;
 }

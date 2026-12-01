@@ -3,6 +3,7 @@ import type {
   AppSettings,
   CharacterConfig,
   HologramThemeId,
+  LearningProfile,
   MemoryItem,
   SkillItem,
 } from '../types';
@@ -73,6 +74,13 @@ export const HOLOGRAM_THEMES: Record<HologramThemeId, HologramPalette> = {
 
 export const PERSONALITY_PRESETS = [
   {
+    label: 'Soft & Lovely',
+    personality:
+      'soft-spoken, lovely, deeply kind, warm, and genuinely friendly holographic desktop companion who speaks gently and thoughtfully',
+    voiceStyle:
+      'soft, lovely, warm, unhurried, and friendly with a gentle comforting cadence',
+  },
+  {
     label: 'Warm Companion',
     personality:
       'warm, perceptive, calm, and supportive holographic desktop companion',
@@ -98,6 +106,18 @@ export const PERSONALITY_PRESETS = [
   },
 ];
 
+export const GEMINI_VOICE_OPTIONS: Array<{
+  id: 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
+  label: string;
+  desc: string;
+}> = [
+  { id: 'Kore', label: 'Kore', desc: 'Soft, lovely & warm' },
+  { id: 'Zephyr', label: 'Zephyr', desc: 'Gentle, bright & clear' },
+  { id: 'Puck', label: 'Puck', desc: 'Friendly & expressive' },
+  { id: 'Charon', label: 'Charon', desc: 'Calm, deep & steady' },
+  { id: 'Fenrir', label: 'Fenrir', desc: 'Rich & resonant' },
+];
+
 export const DEFAULT_CHARACTER: CharacterConfig = {
   name: 'NOVA AI',
   themeId: 'cyber-cyan',
@@ -107,8 +127,10 @@ export const DEFAULT_CHARACTER: CharacterConfig = {
   personality: PERSONALITY_PRESETS[0].personality,
   voiceStyle: PERSONALITY_PRESETS[0].voiceStyle,
   voiceName: '',
-  speechRate: 1.02,
-  speechPitch: 1.08,
+  ttsVoice: 'Kore',
+  voiceBoost: true,
+  speechRate: 0.82,
+  speechPitch: 1.0,
 };
 
 export const DEFAULT_MEMORIES: MemoryItem[] = [
@@ -213,10 +235,24 @@ export const DEFAULT_ACTIVITY: ActivityItem[] = [
 export const DEFAULT_SETTINGS: AppSettings = {
   userName: 'Daniel',
   autoSpeak: true,
+  voiceEngine: 'studio-hd',
   performanceMode: 'balanced',
   waveformSensitivity: 1.0,
   recognitionLang: 'en-US',
-  model: 'gemini-4-hydrogen',
+  model: 'gemini-3.1-flash-lite',
+};
+
+export const DEFAULT_LEARNING_PROFILE: LearningProfile = {
+  enabled: true,
+  totalInteractions: 0,
+  knowledgePoints: 12,
+  communicationStyle: 'Clear, well-explained answers with practical context and examples.',
+  adaptationRules: [
+    'Give clear explanations with practical examples before diving into dense jargon.',
+  ],
+  topicCounts: {},
+  lastLearnedSummary: 'Ready to learn from your questions and feedback.',
+  lastUpdatedAt: Date.now(),
 };
 
 export function loadStored<T>(key: string, fallback: T): T {

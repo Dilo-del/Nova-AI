@@ -41,7 +41,10 @@ export interface MemoryItem {
   content: string;
   category: 'Personal' | 'Work' | 'Preference' | 'Goal';
   createdAt: number;
+  source?: 'manual' | 'learned';
 }
+
+export type GeminiVoiceName = 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
 
 export interface CharacterConfig {
   name: string;
@@ -52,6 +55,8 @@ export interface CharacterConfig {
   personality: string;
   voiceStyle: string;
   voiceName: string;
+  ttsVoice: GeminiVoiceName;
+  voiceBoost: boolean;
   speechRate: number;
   speechPitch: number;
 }
@@ -63,6 +68,18 @@ export interface SkillItem {
   category: 'Productivity' | 'Creative' | 'Coding' | 'Daily';
   enabled: boolean;
   quickPrompt: string;
+  learned?: boolean;
+}
+
+export interface LearningProfile {
+  enabled: boolean;
+  totalInteractions: number;
+  knowledgePoints: number;
+  communicationStyle: string;
+  adaptationRules: string[];
+  topicCounts: Record<string, number>;
+  lastLearnedSummary: string;
+  lastUpdatedAt: number;
 }
 
 export interface ActivityItem {
@@ -73,11 +90,12 @@ export interface ActivityItem {
   timestamp: number;
 }
 
-export type GeminiModelId = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+export type GeminiModelId = 'gemini-3.1-flash-lite' | 'gemini-4-hydrogen';
 
 export interface AppSettings {
   userName: string;
   autoSpeak: boolean;
+  voiceEngine: 'studio-hd' | 'instant-browser';
   performanceMode: PerformanceMode;
   waveformSensitivity: number;
   recognitionLang: string;

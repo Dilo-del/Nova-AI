@@ -1,22 +1,28 @@
 import React from 'react';
 import {
-  ArrowRight,
+  ArrowUpRight,
   Brain,
   Clock,
-  Image as ImageIcon,
   Lightbulb,
-  MessageCircle,
+  MessageSquare,
   Mic,
   Search,
+  Sliders,
+  Sparkles,
   Zap,
 } from 'lucide-react';
 import { formatRelativeTime } from '../data/defaults';
-import type { ActivityItem, NavSection, PerformanceMode } from '../types';
+import type {
+  ActivityItem,
+  LearningProfile,
+  MemoryItem,
+  NavSection,
+} from '../types';
 
 interface RightSidebarProps {
   activities: ActivityItem[];
-  latestBubbleText: string;
-  performanceMode: PerformanceMode;
+  memories: MemoryItem[];
+  learningProfile: LearningProfile;
   onStartChat: () => void;
   onVoiceTalk: () => void;
   onChangeCharacter: () => void;
@@ -28,8 +34,8 @@ interface RightSidebarProps {
 
 export const RightSidebar: React.FC<RightSidebarProps> = ({
   activities,
-  latestBubbleText,
-  performanceMode,
+  memories,
+  learningProfile,
   onStartChat,
   onVoiceTalk,
   onChangeCharacter,
@@ -38,157 +44,158 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   onViewAllActivity,
   onNavigate,
 }) => {
+  const level = Math.max(1, Math.floor(learningProfile.knowledgePoints / 25) + 1);
+
   const renderActivityIcon = (type: ActivityItem['iconType']) => {
     switch (type) {
       case 'idea':
-        return <Lightbulb className="w-4 h-4 text-amber-300" />;
+        return <Lightbulb className="w-3.5 h-3.5 text-amber-400" />;
       case 'search':
-        return <Search className="w-4 h-4 text-fuchsia-300" />;
+        return <Search className="w-3.5 h-3.5 text-indigo-300" />;
       case 'memory':
-        return <Brain className="w-4 h-4 text-emerald-300" />;
+        return <Brain className="w-3.5 h-3.5 text-emerald-400" />;
       case 'skill':
-        return <Zap className="w-4 h-4 text-sky-300" />;
+        return <Zap className="w-3.5 h-3.5 text-sky-400" />;
       default:
-        return <MessageCircle className="w-4 h-4 text-sky-300" />;
+        return <MessageSquare className="w-3.5 h-3.5 text-sky-400" />;
     }
   };
 
   return (
-    <aside className="w-[260px] shrink-0 flex flex-col justify-between gap-3.5">
-      <div className="flex flex-col gap-3.5">
-        {/* Quick Actions Card */}
-        <section
-          className={`nova-panel ${
-            performanceMode !== 'eco' ? 'nova-panel-blur' : ''
-          } rounded-2xl p-4`}
-        >
-          <div className="flex items-center gap-2 mb-3">
-            <Zap className="w-4 h-4 text-amber-400 shrink-0" />
-            <h2 className="font-display text-[15px] font-semibold text-white">
-              Quick Actions
-            </h2>
-          </div>
+    <aside className="w-[272px] shrink-0 bg-[#0C0F16] border-l border-white/[0.08] p-4 flex flex-col gap-5 overflow-y-auto nova-scroll">
+      {/* Quick Actions */}
+      <section>
+        <h2 className="font-display text-xs font-semibold text-slate-400 tracking-wide mb-2.5">
+          Quick Actions
+        </h2>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={onStartChat}
+            className="nova-action-btn p-2.5 rounded-lg flex flex-col gap-1.5 text-left cursor-pointer"
+          >
+            <MessageSquare className="w-4 h-4 text-sky-400" />
+            <span className="text-xs font-medium text-slate-200">New Chat</span>
+          </button>
 
-          <div className="flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={onVoiceTalk}
+            className="nova-action-btn p-2.5 rounded-lg flex flex-col gap-1.5 text-left cursor-pointer"
+          >
+            <Mic className="w-4 h-4 text-emerald-400" />
+            <span className="text-xs font-medium text-slate-200">Voice Talk</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onChangeCharacter}
+            className="nova-action-btn p-2.5 rounded-lg flex flex-col gap-1.5 text-left cursor-pointer"
+          >
+            <Sliders className="w-4 h-4 text-indigo-400" />
+            <span className="text-xs font-medium text-slate-200">Voice &amp; Look</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onExploreSkills}
+            className="nova-action-btn p-2.5 rounded-lg flex flex-col gap-1.5 text-left cursor-pointer"
+          >
+            <Zap className="w-4 h-4 text-amber-400" />
+            <span className="text-xs font-medium text-slate-200">Skills</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Recent Activity */}
+      <section className="pt-4 border-t border-white/[0.06]">
+        <div className="flex items-center justify-between gap-2 mb-2.5">
+          <h2 className="font-display text-xs font-semibold text-slate-400 tracking-wide flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5" />
+            <span>Recent Activity</span>
+          </h2>
+          <button
+            type="button"
+            onClick={onViewAllActivity}
+            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-sky-400 hover:text-sky-300 cursor-pointer"
+          >
+            <span>Open Chat</span>
+            <ArrowUpRight className="w-3 h-3" />
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-1">
+          {activities.slice(0, 4).map((act) => (
             <button
+              key={act.id}
               type="button"
-              onClick={onStartChat}
-              className="nova-action-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-sm font-medium text-slate-100 cursor-pointer whitespace-nowrap"
+              onClick={() => onSelectActivity(act)}
+              className="w-full flex items-start gap-2.5 px-2 py-2 rounded-lg hover:bg-white/[0.04] transition-colors text-left cursor-pointer"
             >
-              <span className="w-7 h-7 rounded-lg bg-sky-500/20 border border-sky-400/35 flex items-center justify-center shrink-0">
-                <MessageCircle className="w-4 h-4 text-sky-300" />
-              </span>
-              <span>Start Chat</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onVoiceTalk}
-              className="nova-action-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-sm font-medium text-slate-100 cursor-pointer whitespace-nowrap"
-            >
-              <span className="w-7 h-7 rounded-lg bg-cyan-500/20 border border-cyan-400/35 flex items-center justify-center shrink-0">
-                <Mic className="w-4 h-4 text-cyan-300" />
-              </span>
-              <span>Voice Talk</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onChangeCharacter}
-              className="nova-action-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-sm font-medium text-slate-100 cursor-pointer whitespace-nowrap"
-            >
-              <span className="w-7 h-7 rounded-lg bg-fuchsia-500/20 border border-fuchsia-400/35 flex items-center justify-center shrink-0">
-                <ImageIcon className="w-4 h-4 text-fuchsia-300" />
-              </span>
-              <span>Change Character</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onExploreSkills}
-              className="nova-action-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-sm font-medium text-slate-100 cursor-pointer whitespace-nowrap"
-            >
-              <span className="w-7 h-7 rounded-lg bg-amber-500/20 border border-amber-400/35 flex items-center justify-center shrink-0">
-                <Zap className="w-4 h-4 text-amber-300" />
-              </span>
-              <span>Explore Skills</span>
-            </button>
-          </div>
-        </section>
-
-        {/* Recent Activity Card */}
-        <section
-          className={`nova-panel ${
-            performanceMode !== 'eco' ? 'nova-panel-blur' : ''
-          } rounded-2xl p-4`}
-        >
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <div className="flex items-center gap-2 min-w-0">
-              <Clock className="w-4 h-4 text-slate-300 shrink-0" />
-              <h2 className="font-display text-[15px] font-semibold text-white truncate">
-                Recent Activity
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={onViewAllActivity}
-              className="inline-flex items-center gap-1 text-xs font-medium text-sky-400 hover:text-sky-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>View All</span>
-              <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-
-          <div className="flex flex-col gap-2.5">
-            {activities.slice(0, 3).map((act) => (
-              <button
-                key={act.id}
-                type="button"
-                onClick={() => onSelectActivity(act)}
-                className="w-full flex items-start gap-2.5 p-2 rounded-xl hover:bg-sky-500/10 border border-transparent hover:border-sky-400/20 transition-all text-left cursor-pointer"
-              >
-                <span className="w-7 h-7 rounded-full bg-slate-900/80 border border-sky-400/25 flex items-center justify-center shrink-0 mt-0.5">
-                  {renderActivityIcon(act.iconType)}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium text-slate-100 truncate">
-                    {act.title}
-                  </div>
-                  <div className="text-[11px] text-slate-400 font-mono-tabular mt-0.5">
-                    {formatRelativeTime(act.timestamp)}
-                  </div>
+              <span className="mt-0.5 shrink-0">{renderActivityIcon(act.iconType)}</span>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-slate-200 truncate">
+                  {act.title}
                 </div>
-              </button>
-            ))}
-          </div>
-        </section>
-      </div>
+                <div className="text-[11px] text-slate-500 font-mono-tabular">
+                  {formatRelativeTime(act.timestamp)}
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
 
-      {/* Bottom-Right Glowing Speech Bubble */}
-      <button
-        type="button"
-        onClick={() => onNavigate('chat')}
-        className="nova-speech-bubble relative rounded-2xl px-4 py-3 text-left transition-transform hover:scale-[1.02] cursor-pointer"
-      >
-        <div className="font-display text-[16px] font-bold text-white leading-snug">
-          I&apos;m NOVA AI
+      {/* Self-Learning & Active Context */}
+      <section className="pt-4 border-t border-white/[0.06]">
+        <div className="flex items-center justify-between gap-2 mb-2.5">
+          <h2 className="font-display text-xs font-semibold text-slate-400 tracking-wide flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+            <span>Adaptive Growth</span>
+          </h2>
+          <button
+            type="button"
+            onClick={() => onNavigate('memory')}
+            className="text-[11px] font-medium text-sky-400 hover:text-sky-300 cursor-pointer"
+          >
+            Inspect
+          </button>
         </div>
-        <div className="text-xs text-indigo-100/90 mt-0.5 line-clamp-2 pr-3">
-          {latestBubbleText || 'Your personal AI companion!'}
-        </div>
-        <span
-          className="absolute right-3 bottom-2 text-violet-200/80 text-xs"
-          aria-hidden="true"
+
+        <button
+          type="button"
+          onClick={() => onNavigate('memory')}
+          className="w-full text-left p-2.5 rounded-lg bg-sky-500/[0.07] border border-sky-400/20 hover:border-sky-400/40 transition-colors mb-2.5 cursor-pointer"
         >
-          ♥
-        </span>
-        {/* Speech bubble tail */}
-        <div
-          className="absolute -bottom-2 left-5 w-4 h-4 rotate-45 border-r border-b border-violet-300/45"
-          style={{ background: 'rgba(65, 37, 146, 0.94)' }}
-          aria-hidden="true"
-        />
-      </button>
+          <div className="flex items-center justify-between text-[11px] font-medium">
+            <span className="text-sky-300">
+              Lv.{level} · {learningProfile.enabled ? 'Learning On' : 'Paused'}
+            </span>
+            <span className="font-mono-tabular text-slate-400">
+              {learningProfile.totalInteractions} turns
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-300 line-clamp-2 mt-1 leading-snug">
+            {learningProfile.lastLearnedSummary}
+          </p>
+        </button>
+
+        <div className="space-y-2">
+          {memories.slice(0, 2).map((mem) => (
+            <div
+              key={mem.id}
+              className="p-2.5 rounded-lg bg-white/[0.025] border border-white/[0.06]"
+            >
+              <div className="text-[11px] font-medium text-slate-200 truncate">
+                {mem.title}
+              </div>
+              <div className="text-[11px] text-slate-400 line-clamp-2 mt-0.5 leading-snug">
+                {mem.content}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
     </aside>
   );
 };

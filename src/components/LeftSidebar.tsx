@@ -3,11 +3,12 @@ import {
   Brain,
   Home,
   LayoutGrid,
-  MessageCircle,
+  MessageSquare,
   Settings,
   User,
 } from 'lucide-react';
 import type { NavSection, PerformanceMode, VoiceState } from '../types';
+import { NovaLogo } from './NovaLogo';
 
 interface LeftSidebarProps {
   activeNav: NavSection;
@@ -15,6 +16,7 @@ interface LeftSidebarProps {
   userName: string;
   voiceState: VoiceState;
   performanceMode: PerformanceMode;
+  sessionTimer: string;
 }
 
 const NAV_ITEMS: Array<{
@@ -23,7 +25,7 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'home', label: 'Home', icon: Home },
-  { id: 'chat', label: 'Chat', icon: MessageCircle },
+  { id: 'chat', label: 'Chat', icon: MessageSquare },
   { id: 'memory', label: 'Memory', icon: Brain },
   { id: 'character', label: 'Character', icon: User },
   { id: 'skills', label: 'Skills', icon: LayoutGrid },
@@ -35,111 +37,97 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onSelectNav,
   userName,
   voiceState,
-  performanceMode,
+  sessionTimer,
 }) => {
   const isOnline = voiceState !== 'ended';
-  const statusSubtext =
+  const initials = (userName || 'Daniel').trim().slice(0, 2).toUpperCase();
+  const statusLabel =
     voiceState === 'listening'
-      ? 'Listening to you'
+      ? 'Listening'
       : voiceState === 'thinking'
-        ? 'Processing reply'
+        ? 'Responding'
         : voiceState === 'speaking'
-          ? 'Speaking aloud'
+          ? 'Speaking'
           : voiceState === 'muted'
-            ? 'Mic muted'
+            ? 'Muted'
             : voiceState === 'ended'
-              ? 'Session paused'
-              : 'Ready to help!';
+              ? 'Paused'
+              : 'Ready';
 
   return (
     <aside
-      className={`nova-panel ${
-        performanceMode !== 'eco' ? 'nova-panel-blur' : ''
-      } rounded-2xl w-[212px] shrink-0 flex flex-col justify-between py-4 px-3`}
+      className="w-[232px] shrink-0 bg-[#0C0F16] border-r border-white/[0.08] flex flex-col justify-between py-4 px-3.5 select-none"
       aria-label="Primary Navigation"
     >
-      {/* Nav List */}
-      <nav className="flex flex-col gap-2">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = activeNav === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectNav(item.id)}
-              className={`flex items-center gap-3.5 px-4 py-2.5 rounded-xl text-left text-[15px] font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                active
-                  ? 'nova-nav-active text-white font-semibold'
-                  : 'text-slate-200/85 hover:text-white hover:bg-sky-500/10 border border-transparent hover:border-sky-400/20'
-              }`}
-            >
-              <Icon
-                className={`w-[18px] h-[18px] shrink-0 ${
-                  active ? 'text-white' : 'text-slate-300'
-                }`}
-              />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      <div>
+        <button
+          type="button"
+          onClick={() => onSelectNav('home')}
+          className="w-full px-2 pb-4 mb-3 border-b border-white/[0.06] text-left cursor-pointer"
+        >
+          <NovaLogo />
+        </button>
 
-      {/* Bottom Profile & Status */}
-      <div className="pt-4 mt-4 border-t border-sky-400/15 flex flex-col gap-3.5">
+        <nav className="flex flex-col gap-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeNav === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectNav(item.id)}
+                className={`flex items-center gap-3 px-3 py-2 rounded-lg text-left text-[13.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'nova-nav-active text-white'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04] border border-transparent'
+                }`}
+              >
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${
+                    active ? 'text-sky-400' : 'text-slate-400'
+                  }`}
+                />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Workspace Footer */}
+      <div className="pt-3 border-t border-white/[0.06] flex flex-col gap-2.5">
+        <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/[0.03] border border-white/[0.06]">
+          <div className="flex items-center gap-2 text-xs text-slate-300">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                isOnline ? 'bg-emerald-400' : 'bg-slate-500'
+              }`}
+            />
+            <span>{statusLabel}</span>
+          </div>
+          <span className="text-[11px] font-mono-tabular text-slate-400">
+            {sessionTimer}
+          </span>
+        </div>
+
         <button
           type="button"
           onClick={() => onSelectNav('settings')}
-          className="flex items-center gap-3 px-2 py-1.5 rounded-xl hover:bg-sky-500/10 transition-colors text-left cursor-pointer"
+          className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/[0.04] transition-colors text-left cursor-pointer"
         >
-          <div className="w-10 h-10 rounded-full overflow-hidden border border-sky-400/45 bg-gradient-to-br from-sky-500/40 to-indigo-700/60 flex items-center justify-center shrink-0">
-            <svg viewBox="0 0 40 40" className="w-full h-full" aria-hidden="true">
-              <defs>
-                <linearGradient id="user-av-bg" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#1e3a8a" />
-                  <stop offset="100%" stopColor="#0f172a" />
-                </linearGradient>
-              </defs>
-              <rect width="40" height="40" fill="url(#user-av-bg)" />
-              <circle cx="20" cy="15" r="7" fill="#bae6fd" opacity="0.9" />
-              <path
-                d="M8 36 C10 27, 30 27, 32 36"
-                fill="#38bdf8"
-                opacity="0.75"
-              />
-            </svg>
+          <div className="w-8 h-8 rounded-full bg-[#192234] border border-white/10 flex items-center justify-center text-xs font-semibold text-sky-300 shrink-0">
+            {initials}
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-white truncate">
+            <div className="text-xs font-semibold text-slate-100 truncate">
               {userName || 'Daniel'}
             </div>
-            <div className="text-xs text-sky-400 font-medium truncate">
-              Premium User
+            <div className="text-[11px] text-slate-400 truncate">
+              Desktop Workspace
             </div>
           </div>
         </button>
-
-        <div className="pt-3 border-t border-sky-400/15 px-2 flex items-start gap-2.5">
-          <span
-            className={`mt-1.5 w-2.5 h-2.5 rounded-full shrink-0 ${
-              isOnline
-                ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
-                : 'bg-slate-500'
-            }`}
-          />
-          <div className="min-w-0">
-            <div
-              className={`text-sm font-semibold leading-tight ${
-                isOnline ? 'text-emerald-400' : 'text-slate-400'
-              }`}
-            >
-              {isOnline ? 'Online' : 'Offline'}
-            </div>
-            <div className="text-xs text-slate-300/80 truncate mt-0.5">
-              {statusSubtext}
-            </div>
-          </div>
-        </div>
       </div>
     </aside>
   );
