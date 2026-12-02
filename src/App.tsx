@@ -24,6 +24,7 @@ import {
   DEFAULT_MEMORIES,
   DEFAULT_SETTINGS,
   DEFAULT_SKILLS,
+  LANGUAGE_OPTIONS,
   loadStored,
   saveStored,
 } from './data/defaults';
@@ -135,7 +136,7 @@ export const App: React.FC = () => {
         setServerHealth({
           ok: false,
           configured: false,
-          model: 'gemini-3.1-flash-lite',
+          model: 'gemini-3.5-flash-lite',
         }),
       );
   }, []);
@@ -165,20 +166,43 @@ export const App: React.FC = () => {
     [],
   );
 
-  const handleSendRef = React.useRef<(text: string, fromVoice?: boolean) => void>(() => {});
+  const handleSendRef = React.useRef<
+    (text: string, fromVoice?: boolean, forceMode?: 'voice' | 'chat') => void
+  >(() => {});
   const handleVoiceAudioRef = React.useRef<
     (audioBase64: string, mimeType: string) => Promise<boolean>
   >(async () => false);
+  const activeAbortRef = React.useRef<AbortController | null>(null);
+  const activeRequestIdRef = React.useRef(0);
+  const isSendingRef = React.useRef(false);
+  const activeNavRef = React.useRef<NavSection>(activeNav);
+  activeNavRef.current = activeNav;
+
+  const interruptActiveResponse = useCallback(() => {
+    activeRequestIdRef.current += 1;
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+      activeAbortRef.current = null;
+    }
+    isSendingRef.current = false;
+    setIsSending(false);
+  }, []);
+
+  const activeLang = settings.responseLang || settings.recognitionLang || 'auto';
 
   const voice = useVoiceAssistant({
     character,
     autoSpeak: settings.autoSpeak,
     voiceEngine: settings.voiceEngine || 'studio-hd',
     muted: muted || callEnded,
-    lang: settings.recognitionLang,
+    lang: activeLang,
     sensitivity: settings.waveformSensitivity,
     onFinalTranscript: (transcript) => {
-      handleSendRef.current(transcript, true);
+      handleSendRef.current(
+        transcript,
+        true,
+        activeNavRef.current === 'chat' ? 'chat' : 'voice',
+      );
     },
     onAudioCaptured: (audioBase64, mimeType) =>
       handleVoiceAudioRef.current(audioBase64, mimeType),
@@ -329,12 +353,27 @@ export const App: React.FC = () => {
   );
 
   const handleSendMessage = useCallback(
-    async (rawText: string, fromVoice = false) => {
+    async (
+      rawText: string,
+      fromVoice = false,
+      forceMode?: 'voice' | 'chat',
+    ) => {
       const text = rawText.trim();
-      if (!text || isSending) return;
+      if (!text || isSendingRef.current) return;
 
       if (callEnded) {
         setCallEnded(false);
+      }
+
+      const mode: 'voice' | 'chat' =
+        forceMode ?? (activeNavRef.current === 'chat' ? 'chat' : 'voice');
+      const isVoiceMode = mode === 'voice';
+      const shouldSpeak = isVoiceMode && !muted && settings.autoSpeak;
+
+      if (shouldSpeak) {
+        voice.unlockAudio();
+      } else {
+        voice.stopSpeaking();
       }
 
       const userMsg: ChatMessage = {
@@ -353,21 +392,29 @@ export const App: React.FC = () => {
 
       const historySnapshot = [...messages];
       setMessages([...historySnapshot, userMsg, placeholderAssistant]);
+
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
+      const reqId = ++activeRequestIdRef.current;
+      isSendingRef.current = true;
       setIsSending(true);
-      pushActivity(text, text, fromVoice ? 'chat' : 'search');
+      pushActivity(text, text, fromVoice || isVoiceMode ? 'chat' : 'search');
 
       try {
         const finalReply = await streamChatMessage({
           message: text,
           model: settings.model,
+          language: activeLang,
           history: historySnapshot,
           memories,
           character,
           activeSkills: activeSkillNames,
           userName: settings.userName,
-          conciseForVoice: fromVoice,
+          conciseForVoice: isVoiceMode,
           learningProfile,
+          signal: controller.signal,
           onChunk: (partial) => {
+            if (reqId !== activeRequestIdRef.current) return;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId ? { ...m, text: partial } : m,
@@ -375,6 +422,10 @@ export const App: React.FC = () => {
             );
           },
         });
+
+        if (reqId !== activeRequestIdRef.current || controller.signal.aborted) {
+          return;
+        }
 
         setMessages((prev) =>
           prev.map((m) =>
@@ -384,10 +435,19 @@ export const App: React.FC = () => {
 
         triggerSelfLearning(text, finalReply);
 
-        if (settings.autoSpeak && !muted) {
+        if (shouldSpeak) {
           void voice.speak(finalReply);
         }
       } catch (err: unknown) {
+        const aborted =
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError');
+        if (aborted) {
+          setMessages((prev) =>
+            prev.filter((m) => !(m.id === assistantId && !m.text.trim())),
+          );
+          return;
+        }
         const errMsg =
           err instanceof Error
             ? err.message
@@ -398,16 +458,20 @@ export const App: React.FC = () => {
           ),
         );
       } finally {
-        setIsSending(false);
+        if (activeRequestIdRef.current === reqId) {
+          activeAbortRef.current = null;
+          isSendingRef.current = false;
+          setIsSending(false);
+        }
       }
     },
     [
-      isSending,
       callEnded,
       messages,
       settings.model,
       settings.userName,
       settings.autoSpeak,
+      activeLang,
       memories,
       character,
       activeSkillNames,
@@ -423,9 +487,20 @@ export const App: React.FC = () => {
 
   const handleVoiceAudio = useCallback(
     async (audioBase64: string, mimeType: string): Promise<boolean> => {
-      if (isSending) return true;
+      if (isSendingRef.current) {
+        interruptActiveResponse();
+      }
       if (callEnded) {
         setCallEnded(false);
+      }
+
+      const isChatMode = activeNavRef.current === 'chat';
+      const shouldSpeak = !isChatMode && !muted && settings.autoSpeak;
+
+      if (shouldSpeak) {
+        voice.unlockAudio();
+      } else {
+        voice.stopSpeaking();
       }
 
       const now = Date.now();
@@ -438,21 +513,31 @@ export const App: React.FC = () => {
         { id: userId, role: 'user', text: 'Voice message...', timestamp: now },
         { id: assistantId, role: 'assistant', text: '', timestamp: now + 1 },
       ]);
+
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
+      const reqId = ++activeRequestIdRef.current;
+      isSendingRef.current = true;
       setIsSending(true);
 
       let gotTranscript = false;
+
       try {
         const result = await streamVoiceChat({
           audioBase64,
           mimeType,
           model: settings.model,
+          language: activeLang,
           history: historySnapshot,
           memories,
           character,
           activeSkills: activeSkillNames,
           userName: settings.userName,
+          conciseForVoice: !isChatMode,
           learningProfile,
+          signal: controller.signal,
           onTranscript: (transcript) => {
+            if (reqId !== activeRequestIdRef.current) return;
             gotTranscript = true;
             setMessages((prev) =>
               prev.map((m) =>
@@ -462,6 +547,7 @@ export const App: React.FC = () => {
             pushActivity(transcript, transcript, 'chat');
           },
           onChunk: (partial) => {
+            if (reqId !== activeRequestIdRef.current) return;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId ? { ...m, text: partial } : m,
@@ -469,6 +555,10 @@ export const App: React.FC = () => {
             );
           },
         });
+
+        if (reqId !== activeRequestIdRef.current || controller.signal.aborted) {
+          return true;
+        }
 
         if (result.silent) {
           setMessages((prev) =>
@@ -487,11 +577,24 @@ export const App: React.FC = () => {
 
         triggerSelfLearning(result.transcript, result.reply);
 
-        if (settings.autoSpeak && !muted) {
+        if (shouldSpeak) {
           void voice.speak(result.reply);
         }
         return true;
       } catch (err: unknown) {
+        const aborted =
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError');
+        if (aborted) {
+          setMessages((prev) =>
+            prev.filter((m) => {
+              if (!gotTranscript && m.id === userId) return false;
+              if (m.id === assistantId && !m.text.trim()) return false;
+              return true;
+            }),
+          );
+          return true;
+        }
         const errMsg =
           err instanceof Error
             ? err.message
@@ -505,16 +608,20 @@ export const App: React.FC = () => {
         );
         return true;
       } finally {
-        setIsSending(false);
+        if (activeRequestIdRef.current === reqId) {
+          activeAbortRef.current = null;
+          isSendingRef.current = false;
+          setIsSending(false);
+        }
       }
     },
     [
-      isSending,
       callEnded,
       messages,
       settings.model,
       settings.userName,
       settings.autoSpeak,
+      activeLang,
       memories,
       character,
       activeSkillNames,
@@ -522,6 +629,7 @@ export const App: React.FC = () => {
       muted,
       pushActivity,
       triggerSelfLearning,
+      interruptActiveResponse,
       voice,
     ],
   );
@@ -562,9 +670,13 @@ export const App: React.FC = () => {
     if (muted) {
       setMuted(false);
     }
+    if (activeNav === 'home' && !settings.autoSpeak) {
+      setSettings((prev) => ({ ...prev, autoSpeak: true }));
+    }
     if (voice.isListening) {
       voice.stopListening(false);
     } else if (!voice.isTranscribing) {
+      interruptActiveResponse();
       void voice.startListening(true);
     }
   };
@@ -578,6 +690,7 @@ export const App: React.FC = () => {
       setCallEnded(false);
       setSessionSeconds(0);
     } else {
+      interruptActiveResponse();
       voice.stopListening(true);
       voice.stopSpeaking();
       setCallEnded(true);
@@ -608,14 +721,24 @@ export const App: React.FC = () => {
     setSkills((prev) => prev.filter((s) => s.id !== id));
   };
 
+  const handleSelectNav = useCallback(
+    (nav: NavSection) => {
+      if (nav === 'chat') {
+        voice.stopSpeaking();
+      }
+      setActiveNav(nav);
+    },
+    [voice],
+  );
+
   const handleRunSkill = (skill: SkillItem) => {
-    setActiveNav('chat');
-    void handleSendMessage(skill.quickPrompt, false);
+    handleSelectNav('chat');
+    void handleSendMessage(skill.quickPrompt, false, 'chat');
   };
 
   const handleSelectActivity = (act: ActivityItem) => {
-    setActiveNav('chat');
-    void handleSendMessage(act.prompt, false);
+    handleSelectNav('chat');
+    void handleSendMessage(act.prompt, false, 'chat');
   };
 
   const handleToggleFullscreen = () => {
@@ -645,7 +768,7 @@ export const App: React.FC = () => {
       <div className="hidden md:flex relative z-10">
         <LeftSidebar
           activeNav={activeNav}
-          onSelectNav={setActiveNav}
+          onSelectNav={handleSelectNav}
           userName={settings.userName}
           voiceState={voiceState}
           performanceMode={settings.performanceMode}
@@ -667,6 +790,27 @@ export const App: React.FC = () => {
 
           <div className="flex items-center gap-2.5 shrink-0">
             <select
+              aria-label="Select Language"
+              value={activeLang}
+              onChange={(e) =>
+                setSettings((prev) => ({
+                  ...prev,
+                  recognitionLang: e.target.value,
+                  responseLang: e.target.value,
+                }))
+              }
+              className="h-8 px-2.5 rounded-lg bg-[#141925] border border-white/[0.08] text-xs text-slate-200 focus:outline-none cursor-pointer"
+            >
+              {LANGUAGE_OPTIONS.map((langOpt) => (
+                <option key={langOpt.code} value={langOpt.code}>
+                  {langOpt.code === 'auto'
+                    ? 'Lang: Auto'
+                    : `${langOpt.label} (${langOpt.nativeLabel})`}
+                </option>
+              ))}
+            </select>
+
+            <select
               aria-label="Select Gemini Model"
               value={settings.model}
               onChange={(e) =>
@@ -677,31 +821,34 @@ export const App: React.FC = () => {
               }
               className="h-8 px-2.5 rounded-lg bg-[#141925] border border-white/[0.08] text-xs text-slate-200 focus:outline-none cursor-pointer"
             >
+              <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite · Ultra-Fast</option>
               <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite · Fast</option>
               <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
             </select>
 
-            <button
-              type="button"
-              onClick={() =>
-                setSettings((prev) => ({ ...prev, autoSpeak: !prev.autoSpeak }))
-              }
-              title={settings.autoSpeak ? 'Disable spoken replies' : 'Enable spoken replies'}
-              className={`h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                settings.autoSpeak
-                  ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
-                  : 'bg-[#141925] border-white/[0.08] text-slate-400'
-              }`}
-            >
-              {settings.autoSpeak ? (
-                <Volume2 className="w-3.5 h-3.5" />
-              ) : (
-                <VolumeX className="w-3.5 h-3.5" />
-              )}
-              <span className="hidden sm:inline">
-                {settings.autoSpeak ? 'Voice On' : 'Voice Off'}
-              </span>
-            </button>
+            {activeNav === 'home' && (
+              <button
+                type="button"
+                onClick={() =>
+                  setSettings((prev) => ({ ...prev, autoSpeak: !prev.autoSpeak }))
+                }
+                title={settings.autoSpeak ? 'Disable spoken replies on Home' : 'Enable spoken replies on Home'}
+                className={`h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  settings.autoSpeak
+                    ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                    : 'bg-[#141925] border-white/[0.08] text-slate-400'
+                }`}
+              >
+                {settings.autoSpeak ? (
+                  <Volume2 className="w-3.5 h-3.5" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {settings.autoSpeak ? 'Voice On' : 'Voice Off'}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -795,7 +942,7 @@ export const App: React.FC = () => {
                     onToggleMic={handleToggleMic}
                     onStopSpeaking={voice.stopSpeaking}
                     onEndOrRestartCall={handleEndOrRestartCall}
-                    onQuickSend={(text) => void handleSendMessage(text, false)}
+                    onQuickSend={(text) => void handleSendMessage(text, true, 'voice')}
                     interimText={voice.interimText}
                   />
                 </div>
@@ -805,14 +952,10 @@ export const App: React.FC = () => {
                 messages={messages}
                 isSending={isSending}
                 voiceState={voiceState}
-                autoSpeak={settings.autoSpeak}
                 interimText={voice.interimText}
-                onSendMessage={(text) => void handleSendMessage(text, false)}
-                onSpeakMessage={(text) => void voice.speak(text, true)}
+                onSendMessage={(text) => void handleSendMessage(text, false, 'chat')}
+                onStopGenerating={interruptActiveResponse}
                 onToggleMic={handleToggleMic}
-                onToggleAutoSpeak={() =>
-                  setSettings((prev) => ({ ...prev, autoSpeak: !prev.autoSpeak }))
-                }
                 onSaveMemory={(title, content) =>
                   handleAddMemory({ title, content, category: 'Personal' })
                 }
@@ -852,7 +995,9 @@ export const App: React.FC = () => {
                 }
                 onTestVoice={() =>
                   void voice.speak(
-                    `Hello ${settings.userName || 'Daniel'}, I am NOVA AI. How can I help you today?`,
+                    activeLang === 'ur-PK'
+                      ? `السلام علیکم ${settings.userName || 'Daniel'}، میں نووا ہوں۔ آج میں آپ کی کیا مدد کر سکتی ہوں؟`
+                      : `Hello ${settings.userName || 'Daniel'}, I am NOVA AI. How can I help you today?`,
                     true,
                   )
                 }
@@ -884,18 +1029,19 @@ export const App: React.FC = () => {
                 activities={activities}
                 memories={memories}
                 learningProfile={learningProfile}
-                onStartChat={() => setActiveNav('chat')}
+                onStartChat={() => handleSelectNav('chat')}
                 onVoiceTalk={() => {
-                  setActiveNav('home');
+                  handleSelectNav('home');
                   setMuted(false);
                   setCallEnded(false);
+                  interruptActiveResponse();
                   void voice.startListening(true);
                 }}
-                onChangeCharacter={() => setActiveNav('character')}
-                onExploreSkills={() => setActiveNav('skills')}
+                onChangeCharacter={() => handleSelectNav('character')}
+                onExploreSkills={() => handleSelectNav('skills')}
                 onSelectActivity={handleSelectActivity}
-                onViewAllActivity={() => setActiveNav('chat')}
-                onNavigate={setActiveNav}
+                onViewAllActivity={() => handleSelectNav('chat')}
+                onNavigate={handleSelectNav}
               />
             </div>
           )}
@@ -911,7 +1057,7 @@ export const App: React.FC = () => {
               <button
                 key={nav}
                 type="button"
-                onClick={() => setActiveNav(nav)}
+                onClick={() => handleSelectNav(nav)}
                 className={`px-2.5 py-1 rounded-lg text-xs capitalize font-medium cursor-pointer ${
                   activeNav === nav
                     ? 'nova-nav-active text-white'

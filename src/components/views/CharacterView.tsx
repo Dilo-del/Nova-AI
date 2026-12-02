@@ -1,12 +1,14 @@
 import React from 'react';
 import { Volume2 } from 'lucide-react';
 import {
+  GEMINI_TTS_MODELS,
   GEMINI_VOICE_OPTIONS,
   HOLOGRAM_THEMES,
   PERSONALITY_PRESETS,
 } from '../../data/defaults';
 import type {
   CharacterConfig,
+  GeminiTtsModelId,
   GeminiVoiceName,
   HairStyleId,
   HologramThemeId,
@@ -233,11 +235,42 @@ export const CharacterView: React.FC<CharacterViewProps> = ({
 
             <div>
               <label className="block text-[11px] text-slate-400 mb-1.5">
+                Speaking Voice Model
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mb-3">
+                {GEMINI_TTS_MODELS.map((m) => {
+                  const active =
+                    (character.ttsModel || 'gemini-3.8-flash-tts') === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() =>
+                        onChangeCharacter({
+                          ttsModel: m.id as GeminiTtsModelId,
+                        })
+                      }
+                      className={`px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-sky-500/15 border-sky-400/50 text-white'
+                          : 'bg-[#151A26] border-white/[0.08] text-slate-300 hover:border-white/[0.16]'
+                      }`}
+                    >
+                      <div className="text-xs font-medium">{m.label}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">
+                        {m.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <label className="block text-[11px] text-slate-400 mb-1.5">
                 AI Voice Persona
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
                 {GEMINI_VOICE_OPTIONS.map((v) => {
-                  const active = (character.ttsVoice || 'Kore') === v.id;
+                  const active = (character.ttsVoice || 'Zephyr') === v.id;
                   return (
                     <button
                       key={v.id}
@@ -303,7 +336,7 @@ export const CharacterView: React.FC<CharacterViewProps> = ({
                   onChange={(e) => onChangeCharacter({ voiceName: e.target.value })}
                   className="w-full h-9 px-3 rounded-lg bg-[#151A26] border border-white/[0.1] text-xs text-slate-100 focus:outline-none"
                 >
-                  <option value="">Auto-select clearest English voice</option>
+                  <option value="">Auto-select clearest voice for language</option>
                   {availableVoices.map((v) => (
                     <option key={v.name} value={v.name}>
                       {v.name} ({v.lang})

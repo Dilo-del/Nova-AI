@@ -1,5 +1,6 @@
 import React from 'react';
 import { CheckCircle2, Cpu, RefreshCw, ShieldCheck, Trash2, Volume2 } from 'lucide-react';
+import { LANGUAGE_OPTIONS } from '../../data/defaults';
 import type { ServerHealthResponse } from '../../services/api';
 import type { AppSettings, PerformanceMode } from '../../types';
 
@@ -68,21 +69,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <div>
               <label className="block text-xs text-slate-400 mb-1">
-                Voice Recognition Language
+                Voice &amp; Reply Language
               </label>
               <select
-                value={settings.recognitionLang}
+                value={settings.responseLang || settings.recognitionLang || 'auto'}
                 onChange={(e) =>
-                  onUpdateSettings({ recognitionLang: e.target.value })
+                  onUpdateSettings({
+                    recognitionLang: e.target.value,
+                    responseLang: e.target.value,
+                  })
                 }
                 className="w-full h-9 px-3 rounded-lg bg-[#0C0F16] border border-white/[0.1] text-xs text-white focus:outline-none"
               >
-                <option value="en-US">English (US)</option>
-                <option value="en-GB">English (UK)</option>
-                <option value="es-ES">Spanish</option>
-                <option value="fr-FR">French</option>
-                <option value="de-DE">German</option>
-                <option value="hi-IN">Hindi</option>
+                {LANGUAGE_OPTIONS.map((langOpt) => (
+                  <option key={langOpt.code} value={langOpt.code}>
+                    {langOpt.label} · {langOpt.nativeLabel}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -211,7 +214,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Response Model
               </label>
               <select
-                value={settings.model || 'gemini-3.1-flash-lite'}
+                value={settings.model || 'gemini-3.5-flash-lite'}
                 onChange={(e) =>
                   onUpdateSettings({
                     model: e.target.value as AppSettings['model'],
@@ -219,8 +222,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }
                 className="w-full h-9 px-3 rounded-lg bg-[#0C0F16] border border-white/[0.1] text-xs text-white focus:outline-none"
               >
+                <option value="gemini-3.5-flash-lite">
+                  Gemini 3.5 Flash Lite (Ultra-Fast & Reliable)
+                </option>
                 <option value="gemini-3.1-flash-lite">
-                  Gemini 3.1 Flash Lite (Fastest Response)
+                  Gemini 3.1 Flash Lite (Fast)
                 </option>
                 <option value="gemini-4-hydrogen">
                   Gemini 4 Hydrogen (Low-Latency Reasoning)

@@ -74,11 +74,18 @@ export const HOLOGRAM_THEMES: Record<HologramThemeId, HologramPalette> = {
 
 export const PERSONALITY_PRESETS = [
   {
-    label: 'Soft & Lovely',
+    label: 'Romantic, Soft & Attractive',
     personality:
-      'soft-spoken, lovely, deeply kind, warm, and genuinely friendly holographic desktop companion who speaks gently and thoughtfully',
+      'deeply affectionate, softly romantic, alluring, warm, and captivating desktop AI companion who speaks with gentle tenderness, poetic charm, and heartfelt closeness',
     voiceStyle:
-      'soft, lovely, warm, unhurried, and friendly with a gentle comforting cadence',
+      'velvety, softly romantic, alluring, warm, and enchanting with a gentle breathy smile',
+  },
+  {
+    label: 'Soft, Cool & Lovable',
+    personality:
+      'soft-spoken, cool, lovable, deeply kind, warm, and genuinely caring desktop AI companion who speaks gently with effortless charm',
+    voiceStyle:
+      'soft, cool, warm, affectionate, and lovable with a soothing, natural cadence',
   },
   {
     label: 'Warm Companion',
@@ -111,11 +118,52 @@ export const GEMINI_VOICE_OPTIONS: Array<{
   label: string;
   desc: string;
 }> = [
-  { id: 'Kore', label: 'Kore', desc: 'Soft, lovely & warm' },
-  { id: 'Zephyr', label: 'Zephyr', desc: 'Gentle, bright & clear' },
+  { id: 'Zephyr', label: 'Zephyr', desc: 'Romantic, soft & alluring' },
+  { id: 'Kore', label: 'Kore', desc: 'Warm, velvety & sweet' },
   { id: 'Puck', label: 'Puck', desc: 'Friendly & expressive' },
-  { id: 'Charon', label: 'Charon', desc: 'Calm, deep & steady' },
-  { id: 'Fenrir', label: 'Fenrir', desc: 'Rich & resonant' },
+  { id: 'Charon', label: 'Charon', desc: 'Calm, smooth & deep' },
+  { id: 'Fenrir', label: 'Fenrir', desc: 'Rich & velvety' },
+];
+
+export const GEMINI_TTS_MODELS: Array<{
+  id: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts';
+  label: string;
+  desc: string;
+}> = [
+  {
+    id: 'gemini-3.8-flash-tts',
+    label: 'Lovable Studio Voice (Gemini 3.8 Flash TTS)',
+    desc: 'Soft, cool, expressive & natural voice design in Urdu, English & 80+ languages',
+  },
+  {
+    id: 'gemini-3.8-flash-lite-tts',
+    label: 'Fast Studio Voice (Gemini 3.8 Flash Lite TTS)',
+    desc: 'Ultra-low-latency multilingual speech',
+  },
+];
+
+export const LANGUAGE_OPTIONS: Array<{
+  code: string;
+  label: string;
+  nativeLabel: string;
+}> = [
+  { code: 'auto', label: 'Auto (All Languages)', nativeLabel: 'Auto-Detect' },
+  { code: 'ur-PK', label: 'Urdu', nativeLabel: 'اردو' },
+  { code: 'en-US', label: 'English (US)', nativeLabel: 'English (US)' },
+  { code: 'en-GB', label: 'English (UK)', nativeLabel: 'English (UK)' },
+  { code: 'hi-IN', label: 'Hindi', nativeLabel: 'हिन्दी' },
+  { code: 'ar-SA', label: 'Arabic', nativeLabel: 'العربية' },
+  { code: 'pa-PK', label: 'Punjabi', nativeLabel: 'پنجابی' },
+  { code: 'tr-TR', label: 'Turkish', nativeLabel: 'Türkçe' },
+  { code: 'es-ES', label: 'Spanish', nativeLabel: 'Español' },
+  { code: 'fr-FR', label: 'French', nativeLabel: 'Français' },
+  { code: 'de-DE', label: 'German', nativeLabel: 'Deutsch' },
+  { code: 'zh-CN', label: 'Chinese', nativeLabel: '中文' },
+  { code: 'ja-JP', label: 'Japanese', nativeLabel: '日本語' },
+  { code: 'ko-KR', label: 'Korean', nativeLabel: '한국어' },
+  { code: 'pt-BR', label: 'Portuguese', nativeLabel: 'Português' },
+  { code: 'ru-RU', label: 'Russian', nativeLabel: 'Русский' },
+  { code: 'it-IT', label: 'Italian', nativeLabel: 'Italiano' },
 ];
 
 export const DEFAULT_CHARACTER: CharacterConfig = {
@@ -127,9 +175,10 @@ export const DEFAULT_CHARACTER: CharacterConfig = {
   personality: PERSONALITY_PRESETS[0].personality,
   voiceStyle: PERSONALITY_PRESETS[0].voiceStyle,
   voiceName: '',
-  ttsVoice: 'Kore',
+  ttsVoice: 'Zephyr',
+  ttsModel: 'gemini-3.8-flash-tts',
   voiceBoost: true,
-  speechRate: 0.82,
+  speechRate: 0.88,
   speechPitch: 1.0,
 };
 
@@ -238,8 +287,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   voiceEngine: 'studio-hd',
   performanceMode: 'balanced',
   waveformSensitivity: 1.0,
-  recognitionLang: 'en-US',
-  model: 'gemini-3.1-flash-lite',
+  recognitionLang: 'auto',
+  responseLang: 'auto',
+  model: 'gemini-3.5-flash-lite',
 };
 
 export const DEFAULT_LEARNING_PROFILE: LearningProfile = {

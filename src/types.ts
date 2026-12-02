@@ -46,6 +46,10 @@ export interface MemoryItem {
 
 export type GeminiVoiceName = 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
 
+export type GeminiTtsModelId =
+  | 'gemini-3.8-flash-tts'
+  | 'gemini-3.8-flash-lite-tts';
+
 export interface CharacterConfig {
   name: string;
   themeId: HologramThemeId;
@@ -56,6 +60,7 @@ export interface CharacterConfig {
   voiceStyle: string;
   voiceName: string;
   ttsVoice: GeminiVoiceName;
+  ttsModel?: GeminiTtsModelId;
   voiceBoost: boolean;
   speechRate: number;
   speechPitch: number;
@@ -90,7 +95,10 @@ export interface ActivityItem {
   timestamp: number;
 }
 
-export type GeminiModelId = 'gemini-3.1-flash-lite' | 'gemini-4-hydrogen';
+export type GeminiModelId =
+  | 'gemini-3.5-flash-lite'
+  | 'gemini-3.1-flash-lite'
+  | 'gemini-4-hydrogen';
 
 export interface AppSettings {
   userName: string;
@@ -99,5 +107,6 @@ export interface AppSettings {
   performanceMode: PerformanceMode;
   waveformSensitivity: number;
   recognitionLang: string;
+  responseLang?: string;
   model: GeminiModelId;
 }

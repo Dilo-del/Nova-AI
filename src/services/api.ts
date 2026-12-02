@@ -21,6 +21,7 @@ export interface LearningContextPayload {
 export interface ChatApiRequest {
   message: string;
   model?: string;
+  language?: string;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
   memories: Array<{ title: string; content: string; category: string }>;
   character: {
@@ -60,11 +61,12 @@ export async function checkServerHealth(): Promise<ServerHealthResponse> {
 export async function transcribeAudio(
   audioBase64: string,
   mimeType: string,
+  language?: string,
 ): Promise<string> {
   const res = await fetch('/api/transcribe', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ audioBase64, mimeType }),
+    body: JSON.stringify({ audioBase64, mimeType, language }),
   });
 
   const data = (await res.json()) as { transcript?: string; error?: string };
@@ -78,11 +80,12 @@ export async function synthesizeSpeech(
   text: string,
   voiceName: string,
   style?: string,
+  ttsModel?: string,
 ): Promise<{ audioBase64: string; mimeType: string }> {
   const res = await fetch('/api/speak', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voiceName, style }),
+    body: JSON.stringify({ text, voiceName, style, ttsModel }),
   });
 
   const data = (await res.json()) as {
@@ -102,6 +105,7 @@ export async function synthesizeSpeech(
 export async function streamSpeech(params: {
   text: string;
   voiceName: string;
+  ttsModel?: string;
   style?: string;
   signal?: AbortSignal;
   onPcmChunk: (pcmBase64: string) => void;
@@ -112,6 +116,7 @@ export async function streamSpeech(params: {
     body: JSON.stringify({
       text: params.text,
       voiceName: params.voiceName,
+      ttsModel: params.ttsModel,
       style: params.style,
     }),
     signal: params.signal,
@@ -126,6 +131,31 @@ export async function streamSpeech(params: {
   let buffer = '';
   let receivedAudio = false;
 
+  const processBlock = (block: string) => {
+    const dataLine = block
+      .split('\n')
+      .find((l) => l.startsWith('data: '));
+    if (!dataLine) return;
+    try {
+      const parsed = JSON.parse(dataLine.slice(6)) as {
+        pcmBase64?: string;
+        done?: boolean;
+        error?: string;
+      };
+      if (parsed.error) {
+        throw new Error(parsed.error);
+      }
+      if (parsed.pcmBase64) {
+        receivedAudio = true;
+        params.onPcmChunk(parsed.pcmBase64);
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
+        throw e;
+      }
+    }
+  };
+
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -135,29 +165,12 @@ export async function streamSpeech(params: {
     buffer = blocks.pop() || '';
 
     for (const block of blocks) {
-      const dataLine = block
-        .split('\n')
-        .find((l) => l.startsWith('data: '));
-      if (!dataLine) continue;
-      try {
-        const parsed = JSON.parse(dataLine.slice(6)) as {
-          pcmBase64?: string;
-          done?: boolean;
-          error?: string;
-        };
-        if (parsed.error) {
-          throw new Error(parsed.error);
-        }
-        if (parsed.pcmBase64) {
-          receivedAudio = true;
-          params.onPcmChunk(parsed.pcmBase64);
-        }
-      } catch (e) {
-        if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
-          throw e;
-        }
-      }
+      processBlock(block);
     }
+  }
+
+  if (buffer.trim()) {
+    processBlock(buffer);
   }
 
   if (!receivedAudio) {
@@ -168,6 +181,7 @@ export async function streamSpeech(params: {
 export async function streamChatMessage(params: {
   message: string;
   model?: string;
+  language?: string;
   history: ChatMessage[];
   memories: MemoryItem[];
   character: CharacterConfig;
@@ -175,14 +189,16 @@ export async function streamChatMessage(params: {
   userName: string;
   conciseForVoice?: boolean;
   learningProfile?: LearningProfile;
+  signal?: AbortSignal;
   onChunk: (partialFullText: string) => void;
 }): Promise<string> {
   const payload: ChatApiRequest = {
     message: params.message,
     model: params.model,
+    language: params.language,
     history: params.history
       .filter((m) => !m.error)
-      .slice(-6)
+      .slice(params.conciseForVoice ? -6 : -12)
       .map((m) => ({ role: m.role, text: m.text })),
     memories: params.memories.slice(0, 6).map((m) => ({
       title: m.title,
@@ -204,6 +220,7 @@ export async function streamChatMessage(params: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    signal: params.signal,
   });
 
   if (!res.ok || !res.body) {
@@ -271,15 +288,19 @@ export async function streamVoiceChat(params: {
   audioBase64: string;
   mimeType: string;
   model?: string;
+  language?: string;
   history: ChatMessage[];
   memories: MemoryItem[];
   character: CharacterConfig;
   activeSkills: string[];
   userName: string;
+  conciseForVoice?: boolean;
   learningProfile?: LearningProfile;
+  signal?: AbortSignal;
   onTranscript: (transcript: string) => void;
   onChunk: (partialReply: string) => void;
 }): Promise<{ transcript: string; reply: string; silent: boolean }> {
+  const concise = params.conciseForVoice ?? true;
   const res = await fetch('/api/voice-chat/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -287,9 +308,10 @@ export async function streamVoiceChat(params: {
       audioBase64: params.audioBase64,
       mimeType: params.mimeType,
       model: params.model,
+      language: params.language,
       history: params.history
         .filter((m) => !m.error)
-        .slice(-6)
+        .slice(concise ? -6 : -12)
         .map((m) => ({ role: m.role, text: m.text })),
       memories: params.memories.slice(0, 6).map((m) => ({
         title: m.title,
@@ -303,9 +325,10 @@ export async function streamVoiceChat(params: {
       },
       activeSkills: params.activeSkills,
       userName: params.userName,
-      conciseForVoice: true,
+      conciseForVoice: concise,
       learningContext: buildLearningContext(params.learningProfile),
     }),
+    signal: params.signal,
   });
 
   if (!res.ok || !res.body) {

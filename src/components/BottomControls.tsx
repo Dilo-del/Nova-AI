@@ -85,6 +85,7 @@ export const BottomControls: React.FC<BottomControlsProps> = ({
             type="button"
             onClick={onStopSpeaking}
             title="Stop speaking"
+            aria-label="Stop speaking"
             className="h-9 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
           >
             <Square className="w-3 h-3 fill-current" />
