@@ -14,16 +14,6 @@ export interface UseVoiceAssistantOptions {
 }
 
 const PCM_SAMPLE_RATE = 24000;
-let studioTtsCooldownUntil = 0;
-
-function markStudioTtsQuotaIfNeeded(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  if (/quota|429|resource_exhausted/i.test(msg)) {
-    studioTtsCooldownUntil = Date.now() + 5 * 60 * 1000;
-    return true;
-  }
-  return false;
-}
 
 interface SpeechStreamState {
   seq: number;
@@ -36,6 +26,7 @@ interface SpeechStreamState {
   highpass: BiquadFilterNode | null;
   nextPlayTime: number;
   playedAnyHd: boolean;
+  pendingDecodes: number;
 }
 
 function pickRecorderMimeType(): string {
@@ -65,6 +56,15 @@ function blobToBase64(blob: Blob): Promise<string> {
     reader.onerror = () => reject(new Error('Failed to read recorded audio.'));
     reader.readAsDataURL(blob);
   });
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
 }
 
 function pcmBase64ToFloat32(base64: string): Float32Array {
@@ -236,6 +236,7 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
 
   const [isListening, setIsListening] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
+  const [isPreparingSpeech, setIsPreparingSpeech] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [interimText, setInterimText] = useState('');
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -260,6 +261,9 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
   const speakSeqRef = useRef(0);
   const speechStreamRef = useRef<SpeechStreamState | null>(null);
   const playCtxRef = useRef<AudioContext | null>(null);
+  const highpassRef = useRef<BiquadFilterNode | null>(null);
+  const gainRef = useRef<GainNode | null>(null);
+  const analyserRefPlay = useRef<AnalyserNode | null>(null);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const ttsAbortRef = useRef<AbortController | null>(null);
   const playRafRef = useRef<number>(0);
@@ -343,16 +347,32 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
       try {
         src.onended = null;
         src.stop();
+        src.disconnect();
       } catch {
         // Ignore already stopped
       }
     }
     activeSourcesRef.current.clear();
 
-    if (playCtxRef.current) {
-      playCtxRef.current.close().catch(() => {});
-      playCtxRef.current = null;
+    try {
+      highpassRef.current?.disconnect();
+    } catch {
+      // Ignore
     }
+    try {
+      gainRef.current?.disconnect();
+    } catch {
+      // Ignore
+    }
+    try {
+      analyserRefPlay.current?.disconnect();
+    } catch {
+      // Ignore
+    }
+    highpassRef.current = null;
+    gainRef.current = null;
+    analyserRefPlay.current = null;
+
     clearSynthTimers();
     setAudioLevel(0);
   }, [clearSynthTimers]);
@@ -366,6 +386,9 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
         recorderRef.current.state !== 'inactive'
       ) {
         try {
+          if (!discard) {
+            recorderRef.current.requestData?.();
+          }
           recorderRef.current.stop();
         } catch {
           cleanupMicPipeline();
@@ -388,6 +411,7 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
     if (ttsSupported) {
       window.speechSynthesis.cancel();
     }
+    setIsPreparingSpeech(false);
     setIsSpeaking(false);
   }, [cleanupPlayback, ttsSupported]);
 
@@ -413,6 +437,16 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
         const liveVoices = window.speechSynthesis.getVoices();
         const voicePool =
           liveVoices.length > 0 ? liveVoices : availableVoices;
+        if (!hasBrowserVoiceForLang(voicePool, detectedLang)) {
+          setVoiceError(
+            'Offline: no local voice is installed on Windows for this language.',
+          );
+          setIsPreparingSpeech(false);
+          setIsSpeaking(false);
+          setAudioLevel(0);
+          resolve();
+          return;
+        }
         const chosen = pickBestBrowserVoice(
           voicePool,
           character.voiceName,
@@ -431,26 +465,33 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
             resolve();
             return;
           }
-          cadencePhase += 0.55;
-          const syntheticLevel =
-            0.28 +
-            Math.abs(Math.sin(cadencePhase * 1.9)) * 0.36 +
-            Math.abs(Math.cos(cadencePhase * 3.1)) * 0.18;
-          setAudioLevel(Math.min(0.88, syntheticLevel));
 
           if (window.speechSynthesis.paused) {
             window.speechSynthesis.resume();
           }
           if (window.speechSynthesis.speaking) {
+            if (!sawSpeaking) {
+              setIsPreparingSpeech(false);
+              setIsSpeaking(true);
+            }
             sawSpeaking = true;
-          } else if (
-            advanceCurrentChunk &&
-            !window.speechSynthesis.pending &&
-            ((sawSpeaking && Date.now() - chunkStartedAt > 450) ||
-              Date.now() - chunkStartedAt >
-                Math.max(7000, (chunks[activeChunkIdx]?.length || 40) * 165))
-          ) {
-            advanceCurrentChunk();
+            cadencePhase += 0.55;
+            const syntheticLevel =
+              0.28 +
+              Math.abs(Math.sin(cadencePhase * 1.9)) * 0.36 +
+              Math.abs(Math.cos(cadencePhase * 3.1)) * 0.18;
+            setAudioLevel(Math.min(0.88, syntheticLevel));
+          } else {
+            setAudioLevel(0);
+            if (
+              advanceCurrentChunk &&
+              !window.speechSynthesis.pending &&
+              ((sawSpeaking && Date.now() - chunkStartedAt > 450) ||
+                Date.now() - chunkStartedAt >
+                  Math.max(7000, (chunks[activeChunkIdx]?.length || 40) * 165))
+            ) {
+              advanceCurrentChunk();
+            }
           }
         }, 80);
 
@@ -503,6 +544,12 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
 
           advanceCurrentChunk = finishChunk;
 
+          utterance.onstart = () => {
+            sawSpeaking = true;
+            chunkStartedAt = Date.now();
+            setIsPreparingSpeech(false);
+            setIsSpeaking(true);
+          };
           utterance.onend = finishChunk;
           utterance.onerror = (ev) => {
             if (ev.error === 'interrupted' || ev.error === 'canceled') {
@@ -544,10 +591,11 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
     (state: SpeechStreamState) => {
       if (speakSeqRef.current !== state.seq) return;
       if (!state.ended || state.draining || state.queue.length > 0) return;
-      if (activeSourcesRef.current.size > 0) return;
+      if (state.pendingDecodes > 0 || activeSourcesRef.current.size > 0) return;
 
       speechStreamRef.current = null;
       cleanupPlayback();
+      setIsPreparingSpeech(false);
       setIsSpeaking(false);
     },
     [cleanupPlayback],
@@ -555,20 +603,30 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
 
   const ensureHdPlaybackPipeline = useCallback(
     async (state: SpeechStreamState): Promise<boolean> => {
-      if (state.ctx && state.highpass) return true;
+      if (state.ctx && state.highpass) {
+        if (state.ctx.state === 'suspended') {
+          await state.ctx.resume();
+        }
+        return true;
+      }
+
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
-      const ctx = new AudioCtx({ sampleRate: PCM_SAMPLE_RATE });
+      if (!AudioCtx) return false;
+
+      let ctx = playCtxRef.current;
+      if (!ctx || ctx.state === 'closed') {
+        ctx = new AudioCtx();
+        playCtxRef.current = ctx;
+      }
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
       if (speakSeqRef.current !== state.seq) {
-        ctx.close().catch(() => {});
         return false;
       }
-      playCtxRef.current = ctx;
 
       const highpass = ctx.createBiquadFilter();
       highpass.type = 'highpass';
@@ -584,6 +642,10 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
       highpass.connect(gain);
       gain.connect(analyser);
       analyser.connect(ctx.destination);
+
+      highpassRef.current = highpass;
+      gainRef.current = gain;
+      analyserRefPlay.current = analyser;
 
       const timeData = new Uint8Array(analyser.fftSize);
       const meter = () => {
@@ -626,20 +688,20 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
             continue;
           }
 
-          // After the first sentence starts streaming immediately, briefly coalesce remaining
-          // sentences so the entire rest of the reply goes out in ONE single HD TTS stream.
           if (!isFirstHdDispatch && !state.ended) {
-            const deadline = Date.now() + 420;
+            const deadline = Date.now() + 120;
             while (
               speakSeqRef.current === seq &&
               !state.ended &&
+              state.queue.join(' ').length < 150 &&
               Date.now() < deadline
             ) {
-              await new Promise((r) => setTimeout(r, 45));
+              await new Promise((r) => setTimeout(r, 30));
             }
           }
           if (speakSeqRef.current !== seq || state.queue.length === 0) break;
 
+          const wasFirst = isFirstHdDispatch;
           const batchedText = isFirstHdDispatch
             ? state.queue.shift() || ''
             : state.queue.splice(0).join(' ');
@@ -647,28 +709,18 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
           if (!batchedText.trim()) continue;
 
           const detectedLang = detectTextLanguage(batchedText, lang);
-          const liveBrowserVoices = ttsSupported
-            ? window.speechSynthesis.getVoices()
-            : [];
-          const canBrowserSpeakThis = hasBrowserVoiceForLang(
-            liveBrowserVoices.length > 0 ? liveBrowserVoices : availableVoices,
-            detectedLang,
-          );
-
-          if (Date.now() < studioTtsCooldownUntil) {
-            if (!canBrowserSpeakThis) {
-              setVoiceError(
-                'HD Studio voice free daily limit reached and no local browser voice is installed for this language.',
-              );
-            }
-            state.useBrowser = true;
-            const cancelFirst = !state.browserInitialized;
-            state.browserInitialized = true;
-            await speakBrowserSentenceAsync(batchedText, seq, cancelFirst);
-            continue;
-          }
-
-          const segments = splitTextIntoSegments(batchedText, 1600);
+          const segments = wasFirst
+            ? (() => {
+                const rawSegs = splitTextIntoSegments(batchedText, 140);
+                if (rawSegs.length <= 1) return rawSegs;
+                const firstSeg = rawSegs[0];
+                const restSegs = splitTextIntoSegments(
+                  rawSegs.slice(1).join(' '),
+                  320,
+                );
+                return [firstSeg, ...restSegs];
+              })()
+            : splitTextIntoSegments(batchedText, 320);
           let segIdx = 0;
 
           try {
@@ -678,6 +730,33 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
             }
             const ctx = state.ctx;
             const highpass = state.highpass;
+
+            const scheduleAudioBuffer = (audioBuffer: AudioBuffer) => {
+              if (speakSeqRef.current !== seq) return;
+              const source = ctx.createBufferSource();
+              source.buffer = audioBuffer;
+              source.connect(highpass);
+
+              const startAt = Math.max(ctx.currentTime + 0.015, state.nextPlayTime);
+              state.nextPlayTime = startAt + audioBuffer.duration;
+
+              activeSourcesRef.current.add(source);
+              source.onended = () => {
+                activeSourcesRef.current.delete(source);
+                if (speechStreamRef.current?.seq === seq) {
+                  maybeFinalizeSpeechStream(speechStreamRef.current);
+                }
+              };
+
+              if (!state.playedAnyHd) {
+                state.playedAnyHd = true;
+                setIsPreparingSpeech(false);
+                setIsSpeaking(true);
+              }
+              source.start(startAt);
+            };
+
+            let mp3DecodeChain = Promise.resolve();
 
             const rate = character.speechRate || 0.88;
             const paceHint =
@@ -696,6 +775,7 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
                 voiceName: character.ttsVoice || 'Zephyr',
                 ttsModel: character.ttsModel || 'gemini-3.8-flash-tts',
                 style: paceHint,
+                lang: detectedLang,
                 signal: controller.signal,
                 onPcmChunk: (pcmBase64) => {
                   if (speakSeqRef.current !== seq) return;
@@ -708,35 +788,34 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
                     PCM_SAMPLE_RATE,
                   );
                   audioBuffer.copyToChannel(new Float32Array(samples), 0);
-
-                  const source = ctx.createBufferSource();
-                  source.buffer = audioBuffer;
-                  source.connect(highpass);
-
-                  const startAt = Math.max(ctx.currentTime + 0.015, state.nextPlayTime);
-                  state.nextPlayTime = startAt + audioBuffer.duration;
-
-                  activeSourcesRef.current.add(source);
-                  source.onended = () => {
-                    activeSourcesRef.current.delete(source);
-                    if (speechStreamRef.current?.seq === seq) {
-                      maybeFinalizeSpeechStream(speechStreamRef.current);
-                    }
-                  };
-
-                  state.playedAnyHd = true;
-                  source.start(startAt);
+                  scheduleAudioBuffer(audioBuffer);
+                },
+                onMp3Chunk: (mp3Base64) => {
+                  if (speakSeqRef.current !== seq) return;
+                  state.pendingDecodes += 1;
+                  mp3DecodeChain = mp3DecodeChain
+                    .then(async () => {
+                      if (speakSeqRef.current !== seq) return;
+                      const buf = base64ToArrayBuffer(mp3Base64);
+                      const decoded = await ctx.decodeAudioData(buf);
+                      scheduleAudioBuffer(decoded);
+                    })
+                    .catch(() => {
+                      // Skip malformed mp3 frame
+                    })
+                    .finally(() => {
+                      state.pendingDecodes = Math.max(0, state.pendingDecodes - 1);
+                      if (speechStreamRef.current?.seq === seq) {
+                        maybeFinalizeSpeechStream(speechStreamRef.current);
+                      }
+                    });
                 },
               });
             }
-          } catch (err) {
+
+            await mp3DecodeChain;
+          } catch {
             if (speakSeqRef.current !== seq) return;
-            const hitQuota = markStudioTtsQuotaIfNeeded(err);
-            if (hitQuota) {
-              setVoiceError(
-                'HD Studio voice free daily limit reached — switched to browser voice.',
-              );
-            }
             state.useBrowser = true;
 
             const remainingOfSentence = segments.slice(segIdx).join(' ');
@@ -771,7 +850,6 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
       }
     },
     [
-      availableVoices,
       character.speechRate,
       character.ttsModel,
       character.ttsVoice,
@@ -780,7 +858,6 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
       lang,
       maybeFinalizeSpeechStream,
       speakBrowserSentenceAsync,
-      ttsSupported,
     ],
   );
 
@@ -790,6 +867,7 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
       if (!autoSpeak && !force) return 0;
 
       stopSpeaking();
+      setVoiceError(null);
       const seq = speakSeqRef.current;
       const preferBrowser = voiceEngine === 'instant-browser';
 
@@ -804,8 +882,10 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
         highpass: null,
         nextPlayTime: 0,
         playedAnyHd: false,
+        pendingDecodes: 0,
       };
-      setIsSpeaking(true);
+      setIsPreparingSpeech(true);
+      setIsSpeaking(false);
       return seq;
     },
     [autoSpeak, stopSpeaking, voiceEngine],
@@ -838,17 +918,42 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
     [maybeFinalizeSpeechStream],
   );
 
+  const unlockAudio = useCallback(() => {
+    try {
+      if (ttsSupported) {
+        window.speechSynthesis.resume();
+      }
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        let ctx = playCtxRef.current;
+        if (!ctx || ctx.state === 'closed') {
+          ctx = new AudioCtx();
+          playCtxRef.current = ctx;
+        }
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }, [ttsSupported]);
+
   const speak = useCallback(
     async (rawText: string, force = false) => {
       const cleanText = prepareSpokenText(rawText);
       if (!cleanText) return;
 
+      unlockAudio();
       const seq = startSpeechStream(force);
       if (!seq) return;
       enqueueSpeechSentence(cleanText, seq);
       finishSpeechStream(seq);
     },
-    [enqueueSpeechSentence, finishSpeechStream, startSpeechStream],
+    [enqueueSpeechSentence, finishSpeechStream, startSpeechStream, unlockAudio],
   );
 
   const ensureMicPipeline = useCallback(async () => {
@@ -956,10 +1061,10 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
           }
 
           const blob = new Blob(chunks, { type: usedMime });
-          if (blob.size < 600) {
+          if (blob.size < 350) {
             setInterimText('');
             setVoiceError(
-              'No audio captured. Speak clearly, then tap Speak again to send.',
+              'No audio captured. Speak clearly, then tap Send Voice.',
             );
             return;
           }
@@ -972,7 +1077,7 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
               setInterimText('');
               if (!ok) {
                 setVoiceError(
-                  'No clear speech detected. Please speak closer to your microphone.',
+                  'Could not catch clear words. Speak clearly or tap Send Voice right after speaking.',
                 );
               }
             } else {
@@ -982,7 +1087,7 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
               setInterimText('');
               if (!transcript) {
                 setVoiceError(
-                  'No clear speech detected. Please speak closer to your microphone.',
+                  'Could not catch clear words. Speak clearly or tap Send Voice right after speaking.',
                 );
                 return;
               }
@@ -1023,13 +1128,13 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
           setAudioLevel(level);
 
           const now = performance.now();
-          if (rms > 0.016) {
+          if (rms > 0.008) {
             heardSpeech = true;
             silenceStartedAt = 0;
-          } else if (heardSpeech && now - startedAt > 420) {
+          } else if (heardSpeech && now - startedAt > 900) {
             if (silenceStartedAt === 0) {
               silenceStartedAt = now;
-            } else if (now - silenceStartedAt > 360) {
+            } else if (now - silenceStartedAt > 1450) {
               stopListening(false);
               return;
             }
@@ -1040,12 +1145,12 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
 
         recorder.start(100);
         setIsListening(true);
-        setInterimText('Listening — speak now');
+        setInterimText('Listening — speak your question clearly');
         rafRef.current = requestAnimationFrame(monitor);
 
         maxTimerRef.current = window.setTimeout(() => {
           stopListening(false);
-        }, 18000);
+        }, 30000);
       } catch (err: unknown) {
         cleanupMicPipeline();
         setIsListening(false);
@@ -1093,32 +1198,17 @@ export function useVoiceAssistant(options: UseVoiceAssistantOptions) {
       stopListening(true);
       stopSpeaking();
       cleanupMicPipeline();
+      if (playCtxRef.current && playCtxRef.current.state !== 'closed') {
+        playCtxRef.current.close().catch(() => {});
+        playCtxRef.current = null;
+      }
     };
   }, [cleanupMicPipeline, stopListening, stopSpeaking]);
-
-  const unlockAudio = useCallback(() => {
-    try {
-      if (ttsSupported) {
-        window.speechSynthesis.resume();
-      }
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = playCtxRef.current;
-        if (ctx && ctx.state === 'suspended') {
-          ctx.resume().catch(() => {});
-        }
-      }
-    } catch {
-      // Ignore
-    }
-  }, [ttsSupported]);
 
   return {
     isListening,
     isTranscribing,
+    isPreparingSpeech,
     isSpeaking,
     interimText,
     voiceError,

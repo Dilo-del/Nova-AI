@@ -54,6 +54,35 @@ function formatTimer(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function extractReadySpeechChunk(
+  unspoken: string,
+  isFirstChunk: boolean,
+): { chunk: string; consumed: number } | null {
+  if (!unspoken) return null;
+
+  const sentenceMatch =
+    /^([\s\S]*?(?:[.!?](?=\s)|[۔؟।。？！]|\n))/.exec(unspoken);
+  if (sentenceMatch) {
+    const candidate = sentenceMatch[1].trim();
+    const minLen = isFirstChunk ? 4 : 24;
+    if (candidate.length >= minLen) {
+      return { chunk: candidate, consumed: sentenceMatch[1].length };
+    }
+  }
+
+  if (isFirstChunk && unspoken.length >= 85) {
+    const clauseMatch = /^([\s\S]{35,}?[,;،:—–])(?=\s)/.exec(unspoken);
+    if (clauseMatch) {
+      return {
+        chunk: clauseMatch[1].trim(),
+        consumed: clauseMatch[1].length,
+      };
+    }
+  }
+
+  return null;
+}
+
 const SECTION_TITLES: Record<NavSection, string> = {
   home: 'Companion Studio',
   chat: 'Conversation',
@@ -208,8 +237,14 @@ export const App: React.FC = () => {
       handleVoiceAudioRef.current(audioBase64, mimeType),
   });
 
+  const lastLearnAtRef = React.useRef(0);
+  const learnTurnRef = React.useRef(0);
+
   const triggerSelfLearning = useCallback(
     (userMessage: string, assistantReply: string) => {
+      learnTurnRef.current += 1;
+      const turn = learnTurnRef.current;
+
       setLearningProfile((prev) => ({
         ...prev,
         totalInteractions: prev.totalInteractions + 1,
@@ -218,6 +253,19 @@ export const App: React.FC = () => {
       }));
 
       if (!learningProfile.enabled) return;
+
+      const hasExplicitLearningCue =
+        /\b(remember|my name|i am|i'm|i like|i love|i prefer|i work|my job|my goal|always|never|urdu|english|shorter|longer|tone)\b/i.test(
+          userMessage,
+        );
+      const now = Date.now();
+      const cooldownOk = now - lastLearnAtRef.current >= 45_000;
+      const shouldRunRemoteLearn =
+        (hasExplicitLearningCue && cooldownOk) ||
+        (turn % 5 === 0 && now - lastLearnAtRef.current >= 60_000);
+
+      if (!shouldRunRemoteLearn) return;
+      lastLearnAtRef.current = now;
 
       void runSelfLearningStep({
         userMessage,
@@ -400,6 +448,30 @@ export const App: React.FC = () => {
       setIsSending(true);
       pushActivity(text, text, fromVoice || isVoiceMode ? 'chat' : 'search');
 
+      let speechSeq = 0;
+      let spokenCursor = 0;
+      let queuedFirstSpeech = false;
+
+      const flushReadySpeech = (partialText: string) => {
+        if (!shouldSpeak) return;
+        const normalized = partialText.trimStart();
+        while (true) {
+          const ready = extractReadySpeechChunk(
+            normalized.slice(spokenCursor),
+            !queuedFirstSpeech,
+          );
+          if (!ready) break;
+          if (!speechSeq) {
+            speechSeq = voice.startSpeechStream(false);
+          }
+          if (speechSeq > 0) {
+            voice.enqueueSpeechSentence(ready.chunk, speechSeq);
+            queuedFirstSpeech = true;
+          }
+          spokenCursor += ready.consumed;
+        }
+      };
+
       try {
         const finalReply = await streamChatMessage({
           message: text,
@@ -420,10 +492,12 @@ export const App: React.FC = () => {
                 m.id === assistantId ? { ...m, text: partial } : m,
               ),
             );
+            flushReadySpeech(partial);
           },
         });
 
         if (reqId !== activeRequestIdRef.current || controller.signal.aborted) {
+          if (speechSeq > 0) voice.stopSpeaking();
           return;
         }
 
@@ -436,9 +510,19 @@ export const App: React.FC = () => {
         triggerSelfLearning(text, finalReply);
 
         if (shouldSpeak) {
-          void voice.speak(finalReply);
+          const remaining = finalReply.trimStart().slice(spokenCursor).trim();
+          if (!speechSeq) {
+            speechSeq = voice.startSpeechStream(false);
+          }
+          if (speechSeq > 0) {
+            if (remaining) {
+              voice.enqueueSpeechSentence(remaining, speechSeq);
+            }
+            voice.finishSpeechStream(speechSeq);
+          }
         }
       } catch (err: unknown) {
+        if (speechSeq > 0) voice.stopSpeaking();
         const aborted =
           controller.signal.aborted ||
           (err instanceof DOMException && err.name === 'AbortError');
@@ -521,6 +605,29 @@ export const App: React.FC = () => {
       setIsSending(true);
 
       let gotTranscript = false;
+      let speechSeq = 0;
+      let spokenCursor = 0;
+      let queuedFirstSpeech = false;
+
+      const flushReadySpeech = (partialText: string) => {
+        if (!shouldSpeak) return;
+        const normalized = partialText.trimStart();
+        while (true) {
+          const ready = extractReadySpeechChunk(
+            normalized.slice(spokenCursor),
+            !queuedFirstSpeech,
+          );
+          if (!ready) break;
+          if (!speechSeq) {
+            speechSeq = voice.startSpeechStream(false);
+          }
+          if (speechSeq > 0) {
+            voice.enqueueSpeechSentence(ready.chunk, speechSeq);
+            queuedFirstSpeech = true;
+          }
+          spokenCursor += ready.consumed;
+        }
+      };
 
       try {
         const result = await streamVoiceChat({
@@ -553,14 +660,17 @@ export const App: React.FC = () => {
                 m.id === assistantId ? { ...m, text: partial } : m,
               ),
             );
+            flushReadySpeech(partial);
           },
         });
 
         if (reqId !== activeRequestIdRef.current || controller.signal.aborted) {
+          if (speechSeq > 0) voice.stopSpeaking();
           return true;
         }
 
         if (result.silent) {
+          if (speechSeq > 0) voice.stopSpeaking();
           setMessages((prev) =>
             prev.filter((m) => m.id !== userId && m.id !== assistantId),
           );
@@ -578,10 +688,20 @@ export const App: React.FC = () => {
         triggerSelfLearning(result.transcript, result.reply);
 
         if (shouldSpeak) {
-          void voice.speak(result.reply);
+          const remaining = result.reply.trimStart().slice(spokenCursor).trim();
+          if (!speechSeq) {
+            speechSeq = voice.startSpeechStream(false);
+          }
+          if (speechSeq > 0) {
+            if (remaining) {
+              voice.enqueueSpeechSentence(remaining, speechSeq);
+            }
+            voice.finishSpeechStream(speechSeq);
+          }
         }
         return true;
       } catch (err: unknown) {
+        if (speechSeq > 0) voice.stopSpeaking();
         const aborted =
           controller.signal.aborted ||
           (err instanceof DOMException && err.name === 'AbortError');
@@ -640,7 +760,7 @@ export const App: React.FC = () => {
     ? 'ended'
     : muted
       ? 'muted'
-      : isSending || voice.isTranscribing
+      : isSending || voice.isTranscribing || voice.isPreparingSpeech
         ? 'thinking'
         : voice.isSpeaking
           ? 'speaking'
@@ -657,11 +777,13 @@ export const App: React.FC = () => {
           ? 'Transcribing...'
           : isSending
             ? 'Responding...'
-            : voiceState === 'speaking'
-              ? 'Speaking'
-              : voiceState === 'listening'
-                ? 'Listening'
-                : 'Mic Ready';
+            : voice.isPreparingSpeech
+              ? 'Preparing voice...'
+              : voiceState === 'speaking'
+                ? 'Speaking'
+                : voiceState === 'listening'
+                  ? 'Listening'
+                  : 'Mic Ready';
 
   const handleToggleMic = () => {
     if (callEnded) {
@@ -670,8 +792,11 @@ export const App: React.FC = () => {
     if (muted) {
       setMuted(false);
     }
-    if (activeNav === 'home' && !settings.autoSpeak) {
-      setSettings((prev) => ({ ...prev, autoSpeak: true }));
+    if (activeNav === 'home') {
+      voice.unlockAudio();
+      if (!settings.autoSpeak) {
+        setSettings((prev) => ({ ...prev, autoSpeak: true }));
+      }
     }
     if (voice.isListening) {
       voice.stopListening(false);

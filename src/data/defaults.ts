@@ -131,14 +131,14 @@ export const GEMINI_TTS_MODELS: Array<{
   desc: string;
 }> = [
   {
-    id: 'gemini-3.8-flash-tts',
-    label: 'Lovable Studio Voice (Gemini 3.8 Flash TTS)',
-    desc: 'Soft, cool, expressive & natural voice design in Urdu, English & 80+ languages',
-  },
-  {
     id: 'gemini-3.8-flash-lite-tts',
     label: 'Fast Studio Voice (Gemini 3.8 Flash Lite TTS)',
-    desc: 'Ultra-low-latency multilingual speech',
+    desc: 'Ultra-low-latency, soft & natural voice in Urdu, English & 80+ languages',
+  },
+  {
+    id: 'gemini-3.8-flash-tts',
+    label: 'Lovable Expressive Voice (Gemini 3.8 Flash TTS)',
+    desc: 'Rich expressive voice design (slightly slower first response)',
   },
 ];
 
@@ -176,7 +176,7 @@ export const DEFAULT_CHARACTER: CharacterConfig = {
   voiceStyle: PERSONALITY_PRESETS[0].voiceStyle,
   voiceName: '',
   ttsVoice: 'Zephyr',
-  ttsModel: 'gemini-3.8-flash-tts',
+  ttsModel: 'gemini-3.8-flash-lite-tts',
   voiceBoost: true,
   speechRate: 0.88,
   speechPitch: 1.0,

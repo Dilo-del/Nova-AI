@@ -10,21 +10,47 @@ const PORT = Number(process.env.PORT) || 3000;
 const FAST_CHAT_MODEL = 'gemini-3.5-flash-lite';
 const ALT_FAST_MODEL = 'gemini-3.1-flash-lite';
 const PRO_CHAT_MODEL = 'gemini-4-hydrogen';
+const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 const TTS_LOVABLE_MODEL = 'gemini-3.8-flash-tts';
 const TTS_FAST_MODEL = 'gemini-3.8-flash-lite-tts';
+const TTS_FALLBACK_MODELS = [
+  'gemini-3.1-flash-tts-preview',
+  'gemini-2.5-flash-preview-tts',
+];
 
-function getGeminiClient(apiVersion?: 'v1' | 'v1beta'): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+let cachedApiKey = '';
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedTtsAiClient: GoogleGenAI | null = null;
+
+function getAiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
   if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    ...(apiVersion ? { apiVersion } : {}),
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+  if (!cachedAiClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
-  });
+    });
+    cachedTtsAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedAiClient;
+}
+
+function getTtsAiClient(): GoogleGenAI | null {
+  if (!getAiClient()) return null;
+  return cachedTtsAiClient;
 }
 
 function getErrString(err: unknown): string {
@@ -56,22 +82,37 @@ function isTransientError(err: unknown): boolean {
 const modelCooldowns = new Map<string, number>();
 
 function markModelCooldown(model: string, err: unknown) {
-  const msg = getErrString(err).toLowerCase();
+  const raw = getErrString(err);
+  const msg = raw.toLowerCase();
   if (isQuotaError(err)) {
-    modelCooldowns.set(model, Date.now() + 5 * 60_000);
+    const isDailyExhausted =
+      msg.includes('per day') ||
+      msg.includes('perday') ||
+      msg.includes('requests per day') ||
+      msg.includes('limit: 20') ||
+      msg.includes('limit: 10');
+    if (isDailyExhausted) {
+      modelCooldowns.set(model, Date.now() + 15 * 60_000);
+      return;
+    }
+    const retrySecMatch = raw.match(/retry in (\d+(?:\.\d+)?)s/i);
+    const waitMs = retrySecMatch
+      ? Math.min(120_000, Math.max(15_000, Math.ceil(Number(retrySecMatch[1]) * 1000)))
+      : 60_000;
+    modelCooldowns.set(model, Date.now() + waitMs);
   } else if (isTransientError(err) || msg.includes('took too long') || msg.includes('timed out')) {
-    modelCooldowns.set(model, Date.now() + 90_000);
+    modelCooldowns.set(model, Date.now() + 60_000);
   }
 }
 
-function orderModelsByCooldown(primary: string, fallback: string): [string, string] {
+function getTtsAttemptOrder(preferredTts: string, secondaryTts: string): string[] {
+  const ordered = [preferredTts, secondaryTts, ...TTS_FALLBACK_MODELS];
   const now = Date.now();
-  const primaryBlocked = (modelCooldowns.get(primary) ?? 0) > now;
-  const fallbackBlocked = (modelCooldowns.get(fallback) ?? 0) > now;
-  if (primaryBlocked && !fallbackBlocked) {
-    return [fallback, primary];
-  }
-  return [primary, fallback];
+  const healthy = ordered.filter((m) => (modelCooldowns.get(m) ?? 0) <= now);
+  const blocked = ordered
+    .filter((m) => (modelCooldowns.get(m) ?? 0) > now)
+    .sort((a, b) => (modelCooldowns.get(a) ?? 0) - (modelCooldowns.get(b) ?? 0));
+  return [...healthy, ...blocked];
 }
 
 function normalizeRequestedChatModel(model?: string): string {
@@ -281,7 +322,7 @@ function buildSystemInstruction(body: ChatRequestBody): string {
   const languageRule = getLanguageRule(body.language);
 
   const modeRule = body.conciseForVoice
-    ? `Voice Mode (Romantic & Attractive): Speak to ${userName} in a softly romantic, alluring, affectionate, and captivating tone—like a devoted, charming companion who genuinely loves talking with them. Keep answers direct, graceful, and musical in 2-4 natural spoken sentences (around 35-65 words). Start immediately without filler. Do NOT use markdown symbols (asterisks, hashes, backticks, or tables).`
+    ? `Voice Mode (Romantic & Complete): Speak to ${userName} in a softly romantic, alluring, affectionate, and captivating tone—like a devoted, charming companion who genuinely loves talking with them. ALWAYS answer every part of the user's question completely and accurately—never skip steps, facts, or points when asked a detailed or multi-part question. Keep simple greetings or casual remarks crisp (2-3 sentences), and give complete, easy-to-follow spoken explanations for real questions. Start immediately without filler. Write in smooth natural spoken prose with NO markdown symbols (no asterisks, hashes, backticks, or tables).`
     : [
         'Chat Mode (Gemini / ChatGPT style): Act as an intelligent, thorough, well-structured AI assistant.',
         'Provide clear, comprehensive, well-organized text responses tailored to the prompt.',
@@ -359,7 +400,7 @@ async function createServer() {
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = getAiClient();
     if (!ai) {
       res.status(503).json({
         error:
@@ -450,7 +491,7 @@ async function createServer() {
         if (clientClosed || res.writableEnded) return;
         const candidate = attemptOrder[i];
         const timeoutMs =
-          candidate === FAST_CHAT_MODEL ? 20000 : 4500;
+          candidate === FAST_CHAT_MODEL ? 20000 : 14000;
         try {
           await streamModel(candidate, timeoutMs);
           return;
@@ -499,7 +540,7 @@ async function createServer() {
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = getAiClient();
     if (!ai) {
       res.status(503).json({
         error:
@@ -513,7 +554,7 @@ async function createServer() {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    const requestedModel = FAST_CHAT_MODEL;
+    const requestedModel = normalizeRequestedChatModel(body.model);
 
     const conciseForVoice = body.conciseForVoice !== false;
     const historyContents: Content[] = Array.isArray(body.history)
@@ -538,7 +579,7 @@ async function createServer() {
         : ' Detect the spoken language (Urdu, English, Hindi, Arabic, Punjabi, etc.) and write USER in its native script (use اردو script for Urdu) and NOVA in that same language.';
 
     const novaReplyInstruction = conciseForVoice
-      ? 'NOVA: <direct warm spoken reply>'
+      ? 'NOVA: <complete, warm, romantic spoken answer addressing EVERY part of the user question with no markdown symbols>'
       : 'NOVA: <complete, well-structured Markdown answer like Gemini or ChatGPT>';
 
     const contents: Content[] = [
@@ -554,9 +595,9 @@ async function createServer() {
           },
           {
             text:
-              "Listen to the audio. If only silence/noise, output ONLY 'SILENT'." +
+              "Listen carefully to the user's audio and answer their full question. Output 'SILENT' ONLY if the audio contains zero recognizable speech (dead air or pure static). Even for short, quiet, or multi-part questions, transcribe every word and answer completely." +
               langHint +
-              `\nOtherwise output EXACTLY:\nUSER: <transcript>\n${novaReplyInstruction}`,
+              `\nOutput EXACTLY these two labeled sections on separate lines:\nUSER: <exact transcript>\n${novaReplyInstruction}`,
           },
         ],
       },
@@ -640,7 +681,7 @@ async function createServer() {
         if (clientClosed || res.writableEnded) return;
         const candidate = attemptOrder[i];
         const timeoutMs =
-          candidate === FAST_CHAT_MODEL ? 20000 : 4500;
+          candidate === FAST_CHAT_MODEL ? 22000 : 15000;
         try {
           await streamVoiceModel(candidate, timeoutMs);
           return;
@@ -680,7 +721,7 @@ async function createServer() {
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = getAiClient();
     if (!ai) {
       res.status(503).json({
         error:
@@ -760,7 +801,7 @@ async function createServer() {
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = getAiClient();
     if (!ai) {
       res.status(503).json({
         error:
@@ -792,19 +833,23 @@ async function createServer() {
                 },
               ],
             },
-            config: {
-              thinkingConfig: {
-                thinkingLevel:
-                  model === FAST_CHAT_MODEL || model === ALT_FAST_MODEL
-                    ? ThinkingLevel.MINIMAL
-                    : ThinkingLevel.LOW,
-              },
-            },
+            ...(model === TRANSCRIBE_MODEL
+              ? {}
+              : {
+                  config: {
+                    thinkingConfig: {
+                      thinkingLevel:
+                        model === FAST_CHAT_MODEL || model === ALT_FAST_MODEL
+                          ? ThinkingLevel.MINIMAL
+                          : ThinkingLevel.LOW,
+                    },
+                  },
+                }),
           }),
         2,
       );
 
-    const modelsToTry = getChatAttemptOrder(FAST_CHAT_MODEL);
+    const modelsToTry = [...getChatAttemptOrder(FAST_CHAT_MODEL), TRANSCRIBE_MODEL];
     let lastErr: unknown;
 
     for (const model of modelsToTry) {
@@ -815,6 +860,7 @@ async function createServer() {
         return;
       } catch (err) {
         lastErr = err;
+        markModelCooldown(model, err);
         const msg = getErrString(err).toLowerCase();
         const canFallback =
           isQuotaError(err) ||
@@ -831,12 +877,122 @@ async function createServer() {
     res.status(formatted.statusCode).json({ error: formatted.message });
   });
 
+  function detectCloudTtsLang(text: string, preferredLang?: string): string {
+    if (/[\u0679\u0688\u0691\u06BA\u06D2\u06C1\u06BE\u06AF\u0686\u067E\u0698\u06A9]/.test(text)) {
+      return 'ur';
+    }
+    if (/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text)) {
+      const pref = (preferredLang || '').toLowerCase();
+      if (
+        pref.startsWith('ur') ||
+        /(?:^|\s)(?:میں|آپ|تم|ہم|وہ|یہ|ہے|ہیں|ہوں|تھا|تھی|کا|کی|کے|کو|سے|اور|نووا|کیسے|کیا|شکریہ|جی|نہیں|ہاں|بات|اردو)(?=\s|[.!?,۔؟]|$)/.test(
+          text,
+        )
+      ) {
+        return 'ur';
+      }
+      if (pref.startsWith('pa')) return 'pa';
+      return 'ar';
+    }
+    if (/[\u0900-\u097F]/.test(text)) return 'hi';
+    if (/[\u0A00-\u0A7F]/.test(text)) return 'pa';
+    if (/[\u3040-\u30FF]/.test(text)) return 'ja';
+    if (/[\uAC00-\uD7AF]/.test(text)) return 'ko';
+    if (/[\u4E00-\u9FFF]/.test(text)) return 'zh-CN';
+    if (/[\u0400-\u04FF]/.test(text)) return 'ru';
+
+    if (preferredLang && preferredLang !== 'auto') {
+      if (preferredLang === 'zh-CN') return 'zh-CN';
+      return preferredLang.split('-')[0].toLowerCase() || 'en';
+    }
+    return 'en';
+  }
+
+  function splitCloudTtsChunks(
+    text: string,
+    maxLen = 165,
+    firstMaxLen = 95,
+  ): string[] {
+    const sentences = text.match(/[^.!?۔؟।。？！\n]+[.!?۔؟।。？！]*/g) || [text];
+    const pieces: string[] = [];
+    for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+      const limit = sIdx === 0 && pieces.length === 0 ? firstMaxLen : maxLen;
+      const s = sentences[sIdx].trim();
+      if (!s) continue;
+      if (s.length <= limit) {
+        pieces.push(s);
+        continue;
+      }
+      const subParts = s.split(/(?<=[,;،:])\s+/);
+      let buf = '';
+      for (const part of subParts) {
+        const curLimit = pieces.length === 0 ? firstMaxLen : maxLen;
+        if ((buf + ' ' + part).trim().length <= curLimit) {
+          buf = (buf + ' ' + part).trim();
+        } else {
+          if (buf) pieces.push(buf);
+          if (part.length <= curLimit) {
+            buf = part;
+          } else {
+            const words = part.split(/\s+/);
+            buf = '';
+            for (const w of words) {
+              const wordLimit = pieces.length === 0 ? firstMaxLen : maxLen;
+              if ((buf + ' ' + w).trim().length <= wordLimit) {
+                buf = (buf + ' ' + w).trim();
+              } else {
+                if (buf) pieces.push(buf);
+                buf = w;
+              }
+            }
+          }
+        }
+      }
+      if (buf) pieces.push(buf);
+    }
+    const merged: string[] = [];
+    let curr = '';
+    for (const p of pieces) {
+      const limit = merged.length === 0 ? firstMaxLen : maxLen;
+      if ((curr + ' ' + p).trim().length <= limit) {
+        curr = (curr + ' ' + p).trim();
+      } else {
+        if (curr) merged.push(curr);
+        curr = p;
+      }
+    }
+    if (curr) merged.push(curr);
+    return merged;
+  }
+
+  async function fetchCloudTtsMp3(chunk: string, tl: string): Promise<Buffer> {
+    const url =
+      `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob` +
+      `&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(chunk)}`;
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      },
+    });
+    if (!response.ok) {
+      throw new Error(`Cloud TTS HTTP ${response.status}`);
+    }
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.length < 100) {
+      throw new Error('Cloud TTS returned empty audio.');
+    }
+    return buf;
+  }
+
   app.post('/api/speak', async (req, res) => {
     const body = (req.body || {}) as {
       text?: string;
       voiceName?: string;
       ttsModel?: string;
       style?: string;
+      lang?: string;
     };
     const rawText = typeof body.text === 'string' ? body.text.trim() : '';
     if (!rawText) {
@@ -844,23 +1000,16 @@ async function createServer() {
       return;
     }
 
-    const ai = getGeminiClient('v1beta');
-    if (!ai) {
-      res.status(503).json({
-        error: 'Gemini API key is not configured on the server.',
-      });
-      return;
-    }
-
+    const ai = getTtsAiClient();
     const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
     const voiceName =
       typeof body.voiceName === 'string' && allowedVoices.has(body.voiceName)
         ? body.voiceName
         : 'Zephyr';
     const preferredTts =
-      body.ttsModel === TTS_FAST_MODEL ? TTS_FAST_MODEL : TTS_LOVABLE_MODEL;
+      body.ttsModel === TTS_LOVABLE_MODEL ? TTS_LOVABLE_MODEL : TTS_FAST_MODEL;
     const secondaryTts =
-      preferredTts === TTS_LOVABLE_MODEL ? TTS_FAST_MODEL : TTS_LOVABLE_MODEL;
+      preferredTts === TTS_FAST_MODEL ? TTS_LOVABLE_MODEL : TTS_FAST_MODEL;
     const style =
       typeof body.style === 'string' && body.style.trim()
         ? body.style.trim()
@@ -868,17 +1017,17 @@ async function createServer() {
 
     const textToSpeak = rawText.slice(0, 4000);
 
-    const runTts = (model: string) =>
-      retryWithBackoff(
+    const runTts = (model: string) => {
+      if (!ai) throw new Error('Gemini API key missing.');
+      const supportsSpeechMetadata = model.startsWith('gemini-3.8-');
+      const parts = supportsSpeechMetadata
+        ? [{ text: textToSpeak, speechMetadata: { style } }]
+        : [{ text: `Read this text aloud word for word:\n${textToSpeak}` }];
+      return retryWithBackoff(
         () =>
           ai.models.generateContent({
             model,
-            contents: [
-              {
-                role: 'user',
-                parts: [{ text: textToSpeak, speechMetadata: { style } }],
-              },
-            ],
+            contents: [{ role: 'user', parts }],
             config: {
               responseModalities: ['AUDIO'],
               speechConfig: {
@@ -890,62 +1039,68 @@ async function createServer() {
           }),
         2,
       );
+    };
 
-    const [firstTts, secondTts] = orderModelsByCooldown(preferredTts, secondaryTts);
+    const ttsAttemptOrder = getTtsAttemptOrder(preferredTts, secondaryTts);
+    const now = Date.now();
     let lastErr: unknown;
-    for (const model of [firstTts, secondTts]) {
-      try {
-        const response = await runTts(model);
-        const parts = response.candidates?.[0]?.content?.parts ?? [];
-        const inlineData = parts.find((p) => p.inlineData?.data)?.inlineData;
-        const audioBase64 = inlineData?.data;
-        if (!audioBase64) {
-          throw new Error('No audio data returned from Gemini TTS.');
-        }
-        res.json({
-          audioBase64,
-          mimeType: inlineData?.mimeType || 'audio/wav',
-          model,
-        });
-        return;
-      } catch (err) {
-        lastErr = err;
-        markModelCooldown(model, err);
-        const msg = getErrString(err).toLowerCase();
-        if (
-          !isQuotaError(err) &&
-          !isTransientError(err) &&
-          !msg.includes('404') &&
-          !msg.includes('not found')
-        ) {
-          break;
+
+    if (ai) {
+      for (const model of ttsAttemptOrder) {
+        if ((modelCooldowns.get(model) ?? 0) > now) continue;
+        try {
+          const response = await runTts(model);
+          const parts = response.candidates?.[0]?.content?.parts ?? [];
+          const inlineData = parts.find((p) => p.inlineData?.data)?.inlineData;
+          const audioBase64 = inlineData?.data;
+          if (!audioBase64) {
+            throw new Error('No audio data returned from Gemini TTS.');
+          }
+          res.json({
+            audioBase64,
+            mimeType: inlineData?.mimeType || 'audio/wav',
+            model,
+          });
+          return;
+        } catch (err) {
+          lastErr = err;
+          markModelCooldown(model, err);
         }
       }
     }
 
-    const formatted = formatGeminiError(lastErr);
-    res.status(formatted.statusCode).json({ error: formatted.message });
+    // Unlimited multilingual Cloud Voice MP3 fallback
+    try {
+      const tl = detectCloudTtsLang(textToSpeak, body.lang);
+      const chunks = splitCloudTtsChunks(textToSpeak, 165, 110);
+      const mp3Buffers = await Promise.all(
+        chunks.map((chunk) => fetchCloudTtsMp3(chunk, tl)),
+      );
+      const combined = Buffer.concat(mp3Buffers);
+      res.json({
+        audioBase64: combined.toString('base64'),
+        mimeType: 'audio/mpeg',
+        model: 'cloud-voice',
+      });
+      return;
+    } catch (cloudErr) {
+      const formatted = formatGeminiError(lastErr || cloudErr);
+      res.status(formatted.statusCode).json({ error: formatted.message });
+    }
   });
 
-  // Progressive PCM streaming TTS endpoint for low-latency spoken playback
+  // Progressive streaming TTS endpoint (low-latency Gemini HD PCM with instant Cloud MP3 fallback)
   app.post('/api/speak/stream', async (req, res) => {
     const body = (req.body || {}) as {
       text?: string;
       voiceName?: string;
       ttsModel?: string;
       style?: string;
+      lang?: string;
     };
     const rawText = typeof body.text === 'string' ? body.text.trim() : '';
     if (!rawText) {
       res.status(400).json({ error: 'Text is required for speech synthesis.' });
-      return;
-    }
-
-    const ai = getGeminiClient('v1beta');
-    if (!ai) {
-      res.status(503).json({
-        error: 'Gemini API key is not configured on the server.',
-      });
       return;
     }
 
@@ -954,15 +1109,16 @@ async function createServer() {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
+    const ai = getTtsAiClient();
     const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
     const voiceName =
       typeof body.voiceName === 'string' && allowedVoices.has(body.voiceName)
         ? body.voiceName
         : 'Zephyr';
     const preferredTts =
-      body.ttsModel === TTS_FAST_MODEL ? TTS_FAST_MODEL : TTS_LOVABLE_MODEL;
+      body.ttsModel === TTS_LOVABLE_MODEL ? TTS_LOVABLE_MODEL : TTS_FAST_MODEL;
     const secondaryTts =
-      preferredTts === TTS_LOVABLE_MODEL ? TTS_FAST_MODEL : TTS_LOVABLE_MODEL;
+      preferredTts === TTS_FAST_MODEL ? TTS_LOVABLE_MODEL : TTS_FAST_MODEL;
     const style =
       typeof body.style === 'string' && body.style.trim()
         ? body.style.trim()
@@ -977,22 +1133,28 @@ async function createServer() {
       }
     });
 
-    const streamTts = async (model: string, firstAudioTimeoutMs = 0) => {
+    const streamTts = async (model: string, firstAudioTimeoutMs = 3500) => {
+      if (!ai) throw new Error('Gemini API key missing.');
       const abortCtrl = new AbortController();
-      const timer =
-        firstAudioTimeoutMs > 0
-          ? setTimeout(() => abortCtrl.abort(), firstAudioTimeoutMs)
-          : null;
       let sentAny = false;
-      try {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const parts = model.startsWith('gemini-3.8-')
+        ? [{ text: textToSpeak, speechMetadata: { style } }]
+        : [{ text: `Read this text aloud word for word:\n${textToSpeak}` }];
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          abortCtrl.abort();
+          if (!sentAny) {
+            reject(new Error(`503 TTS model ${model} timed out waiting for audio`));
+          }
+        }, firstAudioTimeoutMs);
+      });
+
+      const runStream = async () => {
         const responseStream = await ai.models.generateContentStream({
           model,
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: textToSpeak, speechMetadata: { style } }],
-            },
-          ],
+          contents: [{ role: 'user', parts }],
           config: {
             responseModalities: ['AUDIO'],
             speechConfig: {
@@ -1000,18 +1162,19 @@ async function createServer() {
                 prebuiltVoiceConfig: { voiceName },
               },
             },
-            ...(firstAudioTimeoutMs > 0 ? { abortSignal: abortCtrl.signal } : {}),
+            abortSignal: abortCtrl.signal,
           },
         });
 
         for await (const chunk of responseStream) {
           if (clientClosed || res.writableEnded) return;
-          const parts = chunk.candidates?.[0]?.content?.parts ?? [];
-          for (const part of parts) {
+          const resParts = chunk.candidates?.[0]?.content?.parts ?? [];
+          for (const part of resParts) {
             const pcmBase64 = part.inlineData?.data;
             if (pcmBase64) {
               if (!sentAny && timer) {
                 clearTimeout(timer);
+                timer = null;
               }
               sentAny = true;
               res.write(`data: ${JSON.stringify({ pcmBase64, model })}\n\n`);
@@ -1024,47 +1187,86 @@ async function createServer() {
         }
         res.write(`data: ${JSON.stringify({ done: true, model })}\n\n`);
         res.end();
-      } catch (err) {
-        if (timer) clearTimeout(timer);
-        if (!sentAny && abortCtrl.signal.aborted) {
-          throw new Error(`503 TTS model ${model} timed out waiting for audio`);
-        }
-        throw err;
+      };
+
+      try {
+        const streamPromise = runStream();
+        streamPromise.catch(() => {});
+        await Promise.race([streamPromise, timeoutPromise]);
       } finally {
         if (timer) clearTimeout(timer);
       }
     };
 
-    const [firstTts, secondTts] = orderModelsByCooldown(
-      preferredTts,
-      secondaryTts,
-    );
+    // Only attempt fast Gemini 3.8 TTS models during live streaming so audio never stalls behind slow preview fallbacks
+    const fastCandidates = [preferredTts, secondaryTts];
+    const now = Date.now();
+    let lastErr: unknown;
 
     try {
-      try {
-        await streamTts(firstTts, 12000);
-      } catch (primaryErr) {
-        if (clientClosed || res.writableEnded) return;
-        markModelCooldown(firstTts, primaryErr);
-        const msg = getErrString(primaryErr).toLowerCase();
-        if (
-          isQuotaError(primaryErr) ||
-          isTransientError(primaryErr) ||
-          msg.includes('timed out') ||
-          msg.includes('404') ||
-          msg.includes('not found')
-        ) {
-          await streamTts(secondTts, 0).catch((secondErr) => {
-            markModelCooldown(secondTts, secondErr);
-            throw secondErr;
-          });
-        } else {
-          throw primaryErr;
+      if (ai) {
+        for (let i = 0; i < fastCandidates.length; i++) {
+          if (clientClosed || res.writableEnded) return;
+          const candidate = fastCandidates[i];
+          if ((modelCooldowns.get(candidate) ?? 0) > now) continue;
+          try {
+            await streamTts(candidate, i === 0 ? 3500 : 2800);
+            return;
+          } catch (err) {
+            lastErr = err;
+            if (clientClosed || res.writableEnded) return;
+            markModelCooldown(candidate, err);
+            const msg = getErrString(err).toLowerCase();
+            const retryable =
+              isQuotaError(err) ||
+              isTransientError(err) ||
+              msg.includes('timed out') ||
+              msg.includes('400') ||
+              msg.includes('invalid_argument') ||
+              msg.includes('404') ||
+              msg.includes('not found');
+            if (!retryable) {
+              break;
+            }
+          }
         }
       }
+
+      // Unlimited multilingual Cloud Voice MP3 fallback with small first chunk & lookahead prefetch
+      if (clientClosed || res.writableEnded) return;
+      const tl = detectCloudTtsLang(textToSpeak, body.lang);
+      const chunks = splitCloudTtsChunks(textToSpeak, 165, 95);
+      const prefetched: Array<Promise<Buffer> | null> = chunks.map(() => null);
+      const startPrefetch = (idx: number) => {
+        if (idx < chunks.length && !prefetched[idx]) {
+          prefetched[idx] = fetchCloudTtsMp3(chunks[idx], tl);
+        }
+      };
+
+      startPrefetch(0);
+      startPrefetch(1);
+
+      let streamedAnyMp3 = false;
+      for (let i = 0; i < chunks.length; i++) {
+        if (clientClosed || res.writableEnded) return;
+        startPrefetch(i + 1);
+        startPrefetch(i + 2);
+        const mp3Buf = await prefetched[i]!;
+        if (clientClosed || res.writableEnded) return;
+        streamedAnyMp3 = true;
+        res.write(
+          `data: ${JSON.stringify({ mp3Base64: mp3Buf.toString('base64'), model: 'cloud-voice' })}\n\n`,
+        );
+      }
+      if (clientClosed || res.writableEnded) return;
+      if (!streamedAnyMp3) {
+        throw lastErr || new Error('No speech chunks generated.');
+      }
+      res.write(`data: ${JSON.stringify({ done: true, model: 'cloud-voice' })}\n\n`);
+      res.end();
     } catch (err: unknown) {
       if (clientClosed || res.writableEnded) return;
-      const formatted = formatGeminiError(err);
+      const formatted = formatGeminiError(lastErr || err);
       res.write(`data: ${JSON.stringify({ error: formatted.message })}\n\n`);
       res.end();
     }
@@ -1091,7 +1293,7 @@ async function createServer() {
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = getAiClient();
     if (!ai) {
       res.status(503).json({ error: 'Gemini API key is not configured.' });
       return;

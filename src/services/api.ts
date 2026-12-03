@@ -107,8 +107,10 @@ export async function streamSpeech(params: {
   voiceName: string;
   ttsModel?: string;
   style?: string;
+  lang?: string;
   signal?: AbortSignal;
   onPcmChunk: (pcmBase64: string) => void;
+  onMp3Chunk?: (mp3Base64: string) => void;
 }): Promise<void> {
   const res = await fetch('/api/speak/stream', {
     method: 'POST',
@@ -118,6 +120,7 @@ export async function streamSpeech(params: {
       voiceName: params.voiceName,
       ttsModel: params.ttsModel,
       style: params.style,
+      lang: params.lang,
     }),
     signal: params.signal,
   });
@@ -139,6 +142,7 @@ export async function streamSpeech(params: {
     try {
       const parsed = JSON.parse(dataLine.slice(6)) as {
         pcmBase64?: string;
+        mp3Base64?: string;
         done?: boolean;
         error?: string;
       };
@@ -148,6 +152,10 @@ export async function streamSpeech(params: {
       if (parsed.pcmBase64) {
         receivedAudio = true;
         params.onPcmChunk(parsed.pcmBase64);
+      }
+      if (parsed.mp3Base64 && params.onMp3Chunk) {
+        receivedAudio = true;
+        params.onMp3Chunk(parsed.mp3Base64);
       }
     } catch (e) {
       if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
@@ -239,6 +247,36 @@ export async function streamChatMessage(params: {
   let buffer = '';
   let accumulated = '';
 
+  const processChatBlock = (block: string) => {
+    const dataLine = block
+      .split('\n')
+      .find((l) => l.startsWith('data: '));
+    if (!dataLine) return;
+    const jsonStr = dataLine.slice(6);
+    try {
+      const parsed = JSON.parse(jsonStr) as {
+        chunk?: string;
+        done?: boolean;
+        text?: string;
+        error?: string;
+      };
+      if (parsed.error) {
+        throw new Error(parsed.error);
+      }
+      if (parsed.chunk) {
+        accumulated += parsed.chunk;
+        params.onChunk(accumulated);
+      }
+      if (parsed.done && parsed.text) {
+        accumulated = parsed.text;
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
+        throw e;
+      }
+    }
+  };
+
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -248,34 +286,12 @@ export async function streamChatMessage(params: {
     buffer = lines.pop() || '';
 
     for (const block of lines) {
-      const dataLine = block
-        .split('\n')
-        .find((l) => l.startsWith('data: '));
-      if (!dataLine) continue;
-      const jsonStr = dataLine.slice(6);
-      try {
-        const parsed = JSON.parse(jsonStr) as {
-          chunk?: string;
-          done?: boolean;
-          text?: string;
-          error?: string;
-        };
-        if (parsed.error) {
-          throw new Error(parsed.error);
-        }
-        if (parsed.chunk) {
-          accumulated += parsed.chunk;
-          params.onChunk(accumulated);
-        }
-        if (parsed.done && parsed.text) {
-          accumulated = parsed.text;
-        }
-      } catch (e) {
-        if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
-          throw e;
-        }
-      }
+      processChatBlock(block);
     }
+  }
+
+  if (buffer.trim()) {
+    processChatBlock(buffer);
   }
 
   if (!accumulated.trim()) {
@@ -350,29 +366,63 @@ export async function streamVoiceChat(params: {
   let extractedTranscript = '';
   let isSilent = false;
 
+  const novaRegex = /(?:^|\n|\s)\*{0,2}NOVA:\*{0,2}\s*/i;
+  const userPrefixRegex = /^\s*\*{0,2}USER:\*{0,2}\s*/i;
+
   const parseAndEmit = (raw: string) => {
-    const trimmed = raw.trimStart();
-    if (trimmed.toUpperCase().startsWith('SILENT')) {
+    const trimmed = raw.trim();
+    if (trimmed.toUpperCase() === 'SILENT' || trimmed.toUpperCase() === 'SILENT.') {
       isSilent = true;
       return;
     }
-    const novaIdx = raw.search(/\n\s*NOVA:\s*/i);
-    if (novaIdx >= 0) {
+    isSilent = false;
+    const match = novaRegex.exec(raw);
+    if (match) {
+      const novaIdx = match.index;
       if (!transcriptSent) {
         const userPart = raw
           .slice(0, novaIdx)
-          .replace(/^USER:\s*/i, '')
+          .replace(userPrefixRegex, '')
           .trim();
-        extractedTranscript = userPart || 'Voice message';
+        extractedTranscript = userPart || 'Voice question';
         transcriptSent = true;
         params.onTranscript(extractedTranscript);
       }
       const afterNova = raw
-        .slice(novaIdx)
-        .replace(/^\s*NOVA:\s*/i, '')
+        .slice(novaIdx + match[0].length)
         .trimStart();
       if (afterNova) {
         params.onChunk(afterNova);
+      }
+    }
+  };
+
+  const processVoiceBlock = (block: string) => {
+    const dataLine = block
+      .split('\n')
+      .find((l) => l.startsWith('data: '));
+    if (!dataLine) return;
+    try {
+      const parsed = JSON.parse(dataLine.slice(6)) as {
+        chunk?: string;
+        done?: boolean;
+        text?: string;
+        error?: string;
+      };
+      if (parsed.error) {
+        throw new Error(parsed.error);
+      }
+      if (parsed.chunk) {
+        fullRaw += parsed.chunk;
+        parseAndEmit(fullRaw);
+      }
+      if (parsed.done && parsed.text) {
+        fullRaw = parsed.text;
+        parseAndEmit(fullRaw);
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
+        throw e;
       }
     }
   };
@@ -386,61 +436,44 @@ export async function streamVoiceChat(params: {
     sseBuffer = blocks.pop() || '';
 
     for (const block of blocks) {
-      const dataLine = block
-        .split('\n')
-        .find((l) => l.startsWith('data: '));
-      if (!dataLine) continue;
-      try {
-        const parsed = JSON.parse(dataLine.slice(6)) as {
-          chunk?: string;
-          done?: boolean;
-          text?: string;
-          error?: string;
-        };
-        if (parsed.error) {
-          throw new Error(parsed.error);
-        }
-        if (parsed.chunk) {
-          fullRaw += parsed.chunk;
-          parseAndEmit(fullRaw);
-        }
-        if (parsed.done && parsed.text) {
-          fullRaw = parsed.text;
-          parseAndEmit(fullRaw);
-        }
-      } catch (e) {
-        if (e instanceof Error && e.message !== 'Unexpected end of JSON input') {
-          throw e;
-        }
-      }
+      processVoiceBlock(block);
     }
   }
 
-  if (isSilent || fullRaw.trim().toUpperCase() === 'SILENT') {
+  if (sseBuffer.trim()) {
+    processVoiceBlock(sseBuffer);
+  }
+
+  const trimmedFinal = fullRaw.trim().toUpperCase();
+  if (isSilent || trimmedFinal === 'SILENT' || trimmedFinal === 'SILENT.') {
     return { transcript: '', reply: '', silent: true };
   }
 
-  const novaMatch = fullRaw.match(/\n\s*NOVA:\s*([\s\S]*)$/i);
-  if (novaMatch) {
-    const reply = novaMatch[1].trim();
+  const finalMatch = novaRegex.exec(fullRaw);
+  if (finalMatch) {
+    const reply = fullRaw.slice(finalMatch.index + finalMatch[0].length).trim();
     if (!transcriptSent) {
       extractedTranscript =
         fullRaw
-          .slice(0, novaMatch.index)
-          .replace(/^USER:\s*/i, '')
-          .trim() || 'Voice message';
+          .slice(0, finalMatch.index)
+          .replace(userPrefixRegex, '')
+          .trim() || 'Voice question';
       params.onTranscript(extractedTranscript);
     }
-    return { transcript: extractedTranscript, reply, silent: false };
+    if (reply) {
+      return { transcript: extractedTranscript, reply, silent: false };
+    }
   }
 
   // Fallback if model omitted labels
-  const cleanFallback = fullRaw.replace(/^(USER|NOVA):\s*/i, '').trim();
+  const cleanFallback = fullRaw
+    .replace(/^\s*\*{0,2}(?:USER|NOVA):\*{0,2}\s*/i, '')
+    .trim();
   if (!cleanFallback) {
     throw new Error('No reply received from NOVA AI.');
   }
   if (!transcriptSent) {
-    extractedTranscript = 'Voice message';
+    extractedTranscript = 'Voice question';
     params.onTranscript(extractedTranscript);
   }
   params.onChunk(cleanFallback);
